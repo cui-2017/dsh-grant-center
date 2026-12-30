@@ -11,6 +11,7 @@ window.__ModuleLoader__.load({
     const timeoutMs = 10_000;
     const maxRequestRows = 12;
     const maxReviewText = 200;
+    const clientVersion = '0.1.4';
 
     const copy = {
       title: ['授权中心', 'Grant center'],
@@ -19,6 +20,20 @@ window.__ModuleLoader__.load({
       loading: ['正在读取授权状态…', 'Loading grants…'],
       offline: ['连接中断。请重新连接以查看授权状态。', 'Connection lost. Reconnect to view grants.'],
       unavailable: ['未能读取授权状态。请刷新重试。', 'Could not load grants. Refresh to try again.'],
+      readLogin: ['登录已过期。请重新登录。', 'Sign-in expired. Sign in again.'],
+      readSource: ['来源或安全校验未通过。请从已登录的 DSH 界面重新打开。', 'The source or security check failed. Reopen from the signed-in DSH interface.'],
+      readRoute: ['当前地址无法访问授权中心。请刷新 DSH 界面。', 'The grant center route is unavailable at this address. Refresh the DSH interface.'],
+      readGateway: ['网关或授权服务暂不可用。请稍后刷新。', 'The gateway or grant service is unavailable. Refresh in a moment.'],
+      readNonJson: ['授权服务返回了网页或其他非数据内容。请刷新 DSH 界面。', 'The grant service returned a page or another unexpected format. Refresh the DSH interface.'],
+      readNetwork: ['无法连接授权服务或请求超时。请检查连接后刷新。', 'The grant service could not be reached or the request timed out. Check your connection and refresh.'],
+      readInvalid: ['授权服务返回的状态格式无效。请刷新 DSH 界面。', 'The grant service returned invalid status data. Refresh the DSH interface.'],
+      readRefused: ['授权服务未能读取当前会话。请核对会话和连接。', 'The grant service could not read this session. Check the session and connection.'],
+      readSession: ['请在本机普通主会话中查看授权状态。', 'Open an eligible local main session to view grants.'],
+      readSessionChanged: ['会话或来源已变化。请刷新查看。', 'The session or source changed. Refresh to check again.'],
+      readClock: ['设备时间已回退，扩展授权已停止。请核对设备时间。', 'The device clock went backwards and grants were suspended. Check the device time.'],
+      readClosed: ['授权中心已关闭。请刷新 DSH 界面。', 'The grant center is closed. Refresh the DSH interface.'],
+      readDiagnostic: ['{code} · 客户端 {version}', '{code} · Client {version}'],
+      clientVersion: ['客户端 {version}', 'Client {version}'],
       inconsistent: ['待审数量与当前范围内的申请不一致。请刷新核对。', 'The pending count does not match the requests in this scope. Refresh to check again.'],
       refreshedAt: ['上次成功刷新 {time}', 'Last successful refresh {time}'],
       viewRef: ['会话短码 {ref}', 'Session reference {ref}'],
@@ -31,6 +46,8 @@ window.__ModuleLoader__.load({
       partialGrant: ['部分范围已登记', 'Some scopes registered'],
       covered: ['已有授权覆盖', 'Covered by an existing grant'],
       refused: ['本次操作未通过', 'Request refused'],
+      refusedScopeChanged: ['目标、版本或执行环境已变化。请核对当前状态。', 'The target, version, or environment changed. Review the current state.'],
+      refusedBusy: ['已有操作正在处理。请查看回执。', 'An operation is already in progress. Check recent receipts.'],
       proposalPending: ['申请待复核', 'Request pending review'],
       revised: ['修改意见已记录，本次未授权。', 'Feedback recorded. No grant was issued.'],
       dismissed: ['申请已取消。', 'Request canceled.'],
@@ -205,33 +222,87 @@ window.__ModuleLoader__.load({
         && Object.hasOwn(value, 'detail') && typeof value.detail === 'string' && !!value.detail.trim();
     }
 
+    function readHttpIssue(status) {
+      if (status === 401) return { key: 'readLogin', code: 'GC-401' };
+      if (status === 403) return { key: 'readSource', code: 'GC-403' };
+      if (status === 404 || status === 405) return { key: 'readRoute', code: 'GC-ROUTE' };
+      if ([502, 503, 504].includes(status)) return { key: 'readGateway', code: 'GC-GATEWAY' };
+      return null;
+    }
+
+    function refusalKey(error, fallback) {
+      switch (error) {
+        case '仅限经核实的本人通过 DSH 界面操作。': return 'readSource';
+        case '请选择本机的普通主会话。':
+        case '仅可使用已核实的本机主会话，原生操作不受影响。': return 'readSession';
+        case '会话或来源已变化，请刷新查看。': return 'readSessionChanged';
+        case '时钟已回退。已停止扩展授权，请核对设备时间。': return 'readClock';
+        case '授权中心已关闭。': return 'readClosed';
+        default: return fallback;
+      }
+    }
+
+    function commandRefusalKey(error) {
+      switch (error) {
+        case '范围已变化。':
+        case '此确认已失效。请刷新核对。':
+        case '请选择当前界面上的有效项目。':
+        case '预览或确认已失效，请先查看当前状态。': return 'stale';
+        case '目标、版本或执行环境变化，本次未获授权。': return 'refusedScopeChanged';
+        case '此会话有一笔操作正在处理，请查看回执。': return 'refusedBusy';
+        default: return refusalKey(error, 'refused');
+      }
+    }
+
     async function request(fetch, body, signal) {
+      const reading = body.op === 'view';
+      const changing = !reading && body.op !== 'displayed';
+      const failed = (key, code) => reading ? { readIssue: { key, code } } : { uncertain: true };
+      const invalid = () => failed('readInvalid', 'GC-DATA');
+      let response;
       try {
-        const response = await fetch('dsh-grant-center/v1', {
+        response = await fetch('dsh-grant-center/v1', {
           method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal,
-          headers: { 'Content-Type': 'application/json', 'X-Grant-Center': '1' }, body: JSON.stringify(body),
+          headers: { 'Content-Type': 'application/json', 'X-DSH-Grant-Center': '1' }, body: JSON.stringify(body),
         });
-        if (response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase() !== 'application/json') return { uncertain: true };
+      } catch {
+        return failed('readNetwork', 'GC-NET');
+      }
+      const httpIssue = reading && readHttpIssue(response.status);
+      if (httpIssue) return { readIssue: httpIssue };
+      if (!reading && response.status !== 200 && !(changing && response.status === 400)) return invalid();
+
+      try {
+        if (response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase() !== 'application/json') {
+          return failed('readNonJson', 'GC-TYPE');
+        }
         const data = await response.json();
-        if (data?.uncertain === true) return { uncertain: true };
-        if (data?.ok === false && typeof data.error === 'string' && data.error) return { error: data.error };
-        if (!response.ok || data?.ok !== true) return { uncertain: true };
+        if (data?.uncertain === true) return invalid();
+        if (data?.ok === false && typeof data.error === 'string' && data.error) {
+          if (reading) return failed(refusalKey(data.error, 'readRefused'), 'GC-REFUSED');
+          if (changing && response.status === 400 && data.uncertain === false && data.error.trim()
+            && Object.keys(data).length === 3) return { refused: commandRefusalKey(data.error) };
+          return invalid();
+        }
+        if (!response.ok || data?.ok !== true) return invalid();
         if (body.op === 'displayed') return Object.keys(data).length === 1 ? { displayed: true } : { uncertain: true };
+        if (changing && (data.uncertain !== undefined || data.error !== undefined)) return invalid();
         const view = data.view;
         if (!view || typeof view.token !== 'string' || !view.token || !Number.isSafeInteger(view.revision)
           || !Number.isSafeInteger(view.active) || !Number.isSafeInteger(view.waiting)
           || !['grants', 'proposals', 'recent', 'sessions', 'tasks', 'programs'].every(key => Array.isArray(view[key]))) {
-          return { uncertain: true };
+          return invalid();
         }
-        if (!commandReceipt(body.op, data.receipt)) return { uncertain: true };
+        if (!commandReceipt(body.op, data.receipt)) return invalid();
         return data.receipt ? { view, receipt: data.receipt } : { view };
-      } catch {
-        return { uncertain: true };
+      } catch (error) {
+        if (signal?.aborted || error?.name !== 'SyntaxError') return failed('readNetwork', 'GC-NET');
+        return failed('readInvalid', 'GC-DATA');
       }
     }
 
-    function commandNotice(op, { view, receipt, error }) {
-      if (!view) return error ? { kind: 'error', key: 'refused', detail: error } : { kind: 'unknown', key: 'unknown' };
+    function commandNotice(op, { view, receipt, refused }) {
+      if (!view) return refused ? { kind: 'error', key: refused } : { kind: 'unknown', key: 'unknown' };
       if (!commandReceipt(op, receipt)) return { kind: 'unknown', key: 'unknown' };
       if (!receipt) return { kind: 'success', key: replyWithoutReceipt[op] };
       const [kind, key] = statuses[receipt.status];
@@ -380,7 +451,8 @@ window.__ModuleLoader__.load({
       };
     }
 
-    const emptyTab = Object.freeze({ view: null, phase: 'loading', detail: '', refreshedAt: 0, viewRef: undefined });
+    const emptyTab = Object.freeze({ view: null, phase: 'loading', refreshedAt: 0, viewRef: undefined });
+    const offlineIssue = Object.freeze({ key: 'offline', code: 'GC-OFFLINE' });
 
     function controller(sessionId, doc, previousNotice, rememberUnknown, displayAttempts = new Map()) {
       const win = doc.defaultView;
@@ -410,17 +482,17 @@ window.__ModuleLoader__.load({
       function applyView(tab, { token, ...view }) {
         const scoped = scopedView(tab, sessionId, view);
         if (!scoped.consistent) {
-          readFailed(tab, 'inconsistent', '', scoped.viewRef);
+          readFailed(tab, 'inconsistent', { key: 'inconsistent', code: 'GC-SCOPE' }, scoped.viewRef);
           return;
         }
         tokens.set(tab, token);
-        show(tab, { view: scoped, phase: 'ready', detail: '', refreshedAt: Date.now(), viewRef: scoped.viewRef });
+        show(tab, { view: scoped, phase: 'ready', refreshedAt: Date.now(), viewRef: scoped.viewRef });
       }
 
-      function readFailed(tab, phase, detail = '', viewRef) {
+      function readFailed(tab, phase, readIssue, viewRef) {
         const previous = state.views[tab] ?? emptyTab;
         tokens.delete(tab);
-        show(tab, { ...previous, view: null, phase, detail, viewRef: viewRef ?? previous.viewRef });
+        show(tab, { ...previous, view: null, phase, readIssue, viewRef: viewRef ?? previous.viewRef });
       }
 
       function saveDraft(proposal, changes) {
@@ -454,7 +526,7 @@ window.__ModuleLoader__.load({
       async function refresh(tab) {
         if (disposed || doc.hidden || reads.has(tab)) return;
         if (win.navigator.onLine === false) {
-          if (state.views[tab]?.phase !== 'offline') readFailed(tab, 'offline');
+          if (state.views[tab]?.phase !== 'offline') readFailed(tab, 'offline', offlineIssue);
           return;
         }
         if (mutation) {
@@ -468,7 +540,7 @@ window.__ModuleLoader__.load({
         if (reads.get(tab) !== read || disposed) return;
         reads.delete(tab);
         if (result.view) applyView(tab, result.view);
-        else readFailed(tab, 'unavailable', result.error);
+        else readFailed(tab, 'unavailable', result.readIssue);
       }
 
       function refreshOpenTabs() {
@@ -505,7 +577,7 @@ window.__ModuleLoader__.load({
       function disconnected() {
         clearReads();
         tokens.clear();
-        for (const tab of new Set(['current', ...watched.keys(), ...Object.keys(state.views)])) readFailed(tab, 'offline');
+        for (const tab of new Set(['current', ...watched.keys(), ...Object.keys(state.views)])) readFailed(tab, 'offline', offlineIssue);
       }
 
       function attach(node, kind) {
@@ -684,6 +756,13 @@ window.__ModuleLoader__.load({
       return h('div', { className: 'dgc-notice dgc-detail', role: 'status', 'aria-atomic': true, 'data-kind': notice?.kind },
         notice?.key && h('strong', null, t(notice.key)), notice?.detail && h('p', { lang: 'zh', dir: 'auto' }, notice.detail),
         clearSuccess && notice?.kind === 'success' && button(t('close'), clearSuccess));
+    }
+
+    function ReadStatus({ snapshot, t }) {
+      const issue = snapshot.readIssue;
+      return h('p', { role: 'status', className: 'dgc-detail dgc-muted' },
+        t(issue?.key ?? snapshot.phase), issue && ' ',
+        issue && h('small', null, t('readDiagnostic', { code: issue.code, version: clientVersion })));
     }
 
     function scopeName(t, item) {
@@ -973,9 +1052,10 @@ window.__ModuleLoader__.load({
             setTab(value);
             setManual(false);
           }, { key: value, 'aria-pressed': value === tab, disabled: state.busy }))),
-          (snapshot.refreshedAt > 0 || snapshot.viewRef) && h('div', { className: 'dgc-row dgc-muted' },
+          h('div', { className: 'dgc-row dgc-muted' },
             snapshot.refreshedAt > 0 && h('span', null, t('refreshedAt', { time: date(snapshot.refreshedAt, locale, 'medium') })),
-            snapshot.viewRef && h('span', null, t('viewRef', { ref: snapshot.viewRef }))),
+            snapshot.viewRef && h('span', null, t('viewRef', { ref: snapshot.viewRef })),
+            !snapshot.readIssue && h('span', null, t('clientVersion', { version: clientVersion }))),
           h(Notice, { state, origin: 'panel', tab, t })),
         h('div', { className: 'dgc-panel-body' },
           view ? h(React.Fragment, null,
@@ -993,7 +1073,7 @@ window.__ModuleLoader__.load({
               }))) : h('p', { className: 'dgc-muted' }, t('noGrants'))),
             h(RecentReceipts, { receipts: view.recent, t, locale }))
             : h('div', { className: 'dgc-column' },
-              h('p', { role: 'status', className: 'dgc-detail' }, t(snapshot.phase), snapshot.detail && ` ${snapshot.detail}`),
+              h(ReadStatus, { snapshot, t }),
               ['unavailable', 'inconsistent'].includes(snapshot.phase) && h('div', null, button(t('refresh'), () => void source.refresh(tab))))));
     }
 
@@ -1028,10 +1108,10 @@ window.__ModuleLoader__.load({
         showTrigger && h('div', null, button(h(React.Fragment, null, label, waiting && h('span', { className: 'dgc-count' }, waiting)),
           () => open ? close() : setOpen(true), {
             className: 'dgc-trigger', ref: trigger, 'aria-expanded': open, 'aria-controls': open ? id : undefined,
-            title: !view && snapshot.phase !== 'loading' ? t(snapshot.phase) : undefined,
+            title: !view && snapshot.phase !== 'loading' ? t(snapshot.readIssue?.key ?? snapshot.phase) : undefined,
           })),
         !header && h(React.Fragment, null, h(Notice, { state, origin: 'dock', tab: 'current', t, clearSuccess: source.clearDockSuccess }),
-          ['unavailable', 'inconsistent'].includes(snapshot.phase) && h('p', { role: 'status', className: 'dgc-muted' }, t(snapshot.phase)),
+          ['offline', 'unavailable', 'inconsistent'].includes(snapshot.phase) && h(ReadStatus, { snapshot, t }),
           view?.proposals.length > 0 && h('section', {
             className: 'dgc-stack', 'aria-label': t('proposals'),
           }, h(ProposalList, { proposals: view.proposals, drafts: state.drafts, saveDraft: source.saveDraft, t, locale,

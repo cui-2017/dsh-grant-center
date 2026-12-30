@@ -16,7 +16,7 @@ import { isDesktopHost } from '../lib/transport.mjs'
 
 const origin='http://127.0.0.1:39091'
 const fakeOwner=()=>({principal:{kind:'owner'},signal:new AbortController().signal,interactions:'answer'})
-const normalHeaders={origin,host:new URL(origin).host,'x-grant-center':'1','content-type':'application/json','sec-fetch-site':'same-origin'}
+const normalHeaders={origin,host:new URL(origin).host,'x-dsh-grant-center':'1','content-type':'application/json','sec-fetch-site':'same-origin'}
 const reader={action:'read',target:'ordinary.txt'}
 const pre={reason:'Read a test document',requests:[reader]}
 const manual={op:'propose',...reader,reason:pre.reason,scope:'session',subjects:['A'],minutes:15,uses:1,shared:false}
@@ -71,6 +71,7 @@ function fixture(t,{execPolicy=true,mountDirectly=true}={}) {
   }
   async function request(input={},opts={}){
     const req=Readable.from([JSON.stringify({op:'view',sessionId:'A',tab:'current',...input})]);req.headers={...normalHeaders,...opts.headers}
+    req.rawHeaders=Object.entries(req.headers).flat()
     req.method=opts.method??'POST';req.url=route
     const res={writeHead(code,headers){this.code=code;assert.match(headers['Cache-Control'],/no-store/)},end(raw){this.data=JSON.parse(raw)}}
     await http.get(route)(req,res,opts.peer??owner)
@@ -238,7 +239,7 @@ test('official Cordis derived plugin authenticates Desktop and Token browser req
       request.end(body)
     })
   }
-  const send=(route,headers,body={})=>http('POST',route,{...headers,'content-type':'application/json','x-grant-center':'1'},JSON.stringify(body))
+  const send=(route,headers,body={})=>http('POST',route,{...headers,'content-type':'application/json','x-dsh-grant-center':'1'},JSON.stringify(body))
   async function prompt(req) {
     f.turn++
     message={id:`official-demo-${f.turn}`,role:'user',content:[textBlock('Read a synthetic report')],source:{kind:'user',rpcId:`official-rpc-${f.turn}`}}
@@ -363,7 +364,7 @@ test('status works on a live turn created before loading, new proposals require 
 })
 test('owner endpoint refuses cross-origin, anonymous, absent desktop permission, stale and transferred tickets',async t=>{
   const f=fixture(t)
-  for(const opts of [{headers:{origin:'https://untrusted.invalid'}},{headers:{'sec-fetch-site':'cross-site'}},{headers:{'x-grant-center':''}},{peer:{...fakeOwner(),interactions:'none'}},{peer:{...fakeOwner(),principal:{kind:'guest'}}},{method:'GET'}])assert.equal((await f.request({},opts)).ok,false)
+  for(const opts of [{headers:{origin:'https://untrusted.invalid'}},{headers:{'sec-fetch-site':'cross-site'}},{headers:{'x-dsh-grant-center':''}},{peer:{...fakeOwner(),interactions:'none'}},{peer:{...fakeOwner(),principal:{kind:'guest'}}},{method:'GET'}])assert.equal((await f.request({},opts)).ok,false)
   const start=(await f.request()).view
   assert.equal((await f.request({...manual,token:start.token,sessionId:'B'})).ok,false)
   assert.equal((await f.request({...manual,token:start.token},{peer:fakeOwner()})).ok,false)

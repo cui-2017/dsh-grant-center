@@ -18,9 +18,10 @@ function requester(center, options) {
   const peer = { principal: { kind: 'owner' }, interactions: 'answer', signal: new AbortController().signal }
   return async (tab, body = { op: 'view' }, sessionId = 'A', requestOptions = {}) => {
     const req = Readable.from([JSON.stringify({ tab, sessionId, ...body })])
-    req.headers = { origin, host: new URL(origin).host, 'sec-fetch-site': 'same-origin',
-      'x-grant-center': '1', 'content-type': 'application/json', ...requestOptions.headers }
+    req.headers = requestOptions.forwardedHeaders ?? { origin, host: new URL(origin).host, 'sec-fetch-site': 'same-origin',
+      'x-dsh-grant-center': '1', 'content-type': 'application/json', ...requestOptions.headers }
     for (const name of requestOptions.omit ?? []) delete req.headers[name]
+    req.rawHeaders = [...Object.entries(req.headers).flat(), ...(requestOptions.extraRawHeaders ?? [])]
     req.method = requestOptions.method ?? 'POST'
     req.url = requestOptions.url ?? route
     req.syntheticDesktop = requestOptions.desktop
@@ -70,7 +71,9 @@ test('desktop admission applies only if both original browser headers are absent
     { omit: ['origin'], headers: { 'sec-fetch-site': '' } },
     { desktop: false }, { desktop: 'true' }, { desktop: Promise.resolve(true) },
     { peer: { ...owner, interactions: 'none' } }, { peer: { ...owner, principal: { kind: 'guest' } } },
-    { headers: { host: 'example.invalid' } }, { headers: { 'x-grant-center': '' } },
+    { headers: { host: 'example.invalid' } }, { headers: { 'x-dsh-grant-center': '' } },
+    { omit: [...omit, 'x-dsh-grant-center'] }, { headers: { 'x-dsh-grant-center': '1, 1' } },
+    { extraRawHeaders: ['X-DSH-Grant-Center', '1'] },
     { headers: { 'content-type': 'application/jsonp' } }, { method: 'GET' }, { url: route + '/other' },
   ]) assert.equal((await view({ ...native, ...options })).status, 400)
   assert.equal((await fixture(t)('current', undefined, 'A', native)).status, 400)
@@ -80,6 +83,48 @@ test('desktop admission applies only if both original browser headers are absent
   assert.equal((await request('current',displayed(proposed.view.token,card),'A',native)).status,400)
   const approved = await request('current',accept(proposed.view.token,card),'A',native)
   assert.equal(approved.receipt.status,'accepted')
+})
+
+test('Mobile gateway header projection preserves view and display for an answering owner', async t => {
+  const request = fixture(t, { admitDesktop: () => assert.fail('Forwarded browser used Desktop admission') })
+  const owner = { principal: { kind: 'owner' }, interactions: 'answer', signal: new AbortController().signal }
+  const pending = await request.center.preview('A', [{ scope: 'session', subject: 'A', target: 'plain.txt', action: 'read' }],
+    { reason: 'Synthetic proposal', minutes: 5, uses: 2, shared: false }, undefined, 'synthetic-turn')
+
+  function throughGateway(browserHeaders) {
+    // Model the public wire fields this request uses after Mobile admission.
+    const forwardedHeaders = { origin, host: new URL(origin).host, 'sec-fetch-site': 'same-origin',
+      'content-type': 'application/json' }
+    if (Object.hasOwn(browserHeaders, 'x-dsh-grant-center')) {
+      forwardedHeaders['x-dsh-grant-center'] = browserHeaders['x-dsh-grant-center']
+    }
+    return forwardedHeaders
+  }
+
+  const legacy = throughGateway({ 'x-grant-center': '1' })
+  assert.equal(Object.hasOwn(legacy, 'x-grant-center'), false)
+  assert.equal((await request('current', undefined, 'A', { forwardedHeaders: legacy, peer: owner })).status, 400)
+
+  const forwardedHeaders = throughGateway({ 'x-dsh-grant-center': '1' })
+  const view = peer => request('current', undefined, 'A', { forwardedHeaders, peer })
+  for (const peer of [
+    { ...owner, principal: { kind: 'guest' } }, { ...owner, interactions: 'none' }, { ...owner, signal: AbortSignal.abort() },
+  ]) assert.equal((await view(peer)).status, 400)
+
+  const initial = await view(owner)
+  assert.equal(initial.status, 200)
+  const card = initial.view.proposals.find(item => item.id === pending.id)
+  assert.equal(card.interactive, true)
+  const body = displayed(initial.view.token, card)
+  const report = peer => request('current', body, 'A', { forwardedHeaders, peer })
+  assert.equal((await report({ ...owner })).status, 400)
+  assert.equal(request.center.decision('A', pending.id, true).display, 'unconfirmed')
+  assert.deepEqual(await report(owner), { status: 200, ok: true })
+  const decision = request.center.decision('A', pending.id, true)
+  assert.equal(decision.display, 'visible')
+  assert.deepEqual(decision.displayedOn, ['web'])
+  assert.equal(decision.status, 'pending')
+  assert.deepEqual((await view(owner)).view.grants, [])
 })
 
 test('display confirmation needs the live current ticket and records no decision or grant', async t => {

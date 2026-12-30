@@ -223,7 +223,7 @@ test('request uses one same-origin relative JSON POST with the supplied tab and 
     assert.equal(options.redirect, 'error');
     assert.equal(options.signal, signal);
     assert.equal(options.headers['Content-Type'], 'application/json');
-    assert.equal(options.headers['X-Grant-Center'], '1');
+    assert.deepEqual(structuredClone(options.headers), { 'Content-Type': 'application/json', 'X-DSH-Grant-Center': '1' });
     assert.deepEqual(JSON.parse(options.body), body);
     return Response.json({ ok: true, view });
   }, body, signal);
@@ -231,13 +231,39 @@ test('request uses one same-origin relative JSON POST with the supplied tab and 
   assert.deepEqual(structuredClone(response), { view });
 });
 
-test('request distinguishes explicit refusal and unknown outcomes without replay', async () => {
+test('all seven commands require a valid HTTP 400 refusal and never echo proxy error content', async () => {
+  const body = { id: 'proposal', sessionId: 'session', tab: 'current', token: randomUUID() };
+  const signal = new AbortController().signal;
+  const secret = 'synthetic-proxy-sensitive-value';
+  const refusalBody = { ok: false, error: secret, uncertain: false };
+  const view = { token: 'synthetic-token', revision: 1, active: 0, waiting: 0, grants: [], proposals: [], recent: [], sessions: [], tasks: [], programs: [] };
+  for (const op of ['propose', 'accept', 'revise', 'dismiss', 'pause', 'resume', 'revoke']) {
+    for (const [status, data] of [
+      [502, refusalBody], [503, refusalBody], [504, refusalBody], [409, refusalBody], [403, refusalBody], [200, refusalBody],
+      [400, { ...refusalBody, uncertain: true }], [400, { ...refusalBody, uncertain: undefined }],
+      [400, { ...refusalBody, view }], [400, { ok: true, view }], [201, { ok: true, view }],
+      [200, { ok: true, view, error: secret }], [200, { ok: true, view, uncertain: 'false' }],
+    ]) {
+      let calls = 0;
+      const result = await request(() => {
+        calls += 1;
+        return Response.json(data, { status });
+      }, { ...body, op }, signal);
+      assert.equal(calls, 1);
+      assert.deepEqual(structuredClone(result), { uncertain: true });
+      assert.deepEqual(structuredClone(commandNotice(op, result)), { kind: 'unknown', key: 'unknown' });
+    }
+    const refusal = await request(() => Response.json(refusalBody, { status: 400 }), { ...body, op }, signal);
+    assert.deepEqual(structuredClone(refusal), { refused: 'refused' });
+    assert.deepEqual(structuredClone(commandNotice(op, refusal)), { kind: 'error', key: 'refused' });
+    const stale = await request(() => Response.json({ ...refusalBody, error: '此确认已失效。请刷新核对。' }, { status: 400 }), { ...body, op }, signal);
+    assert.deepEqual(structuredClone(commandNotice(op, stale)), { kind: 'error', key: 'stale' });
+  }
+});
+
+test('a submission network or media type failure remains unknown without replay', async () => {
   const body = { op: 'accept', id: 'proposal', sessionId: 'session', tab: 'current', token: randomUUID() };
   const signal = new AbortController().signal;
-  const refusal = await request(() => Response.json({ ok: false, error: 'Review again' }, { status: 409 }), body, signal);
-  assert.deepEqual(structuredClone(refusal), { error: 'Review again' });
-  const uncertain = await request(() => Response.json({ ok: false, error: 'Unknown', uncertain: true }), body, signal);
-  assert.deepEqual(structuredClone(uncertain), { uncertain: true });
   let calls = 0;
   const transport = await request(() => {
     calls += 1;
@@ -247,6 +273,44 @@ test('request distinguishes explicit refusal and unknown outcomes without replay
   assert.equal(calls, 1);
   const otherContent = await request(() => new Response('<html></html>', { headers: { 'Content-Type': 'text/html' } }), body, signal);
   assert.deepEqual(structuredClone(otherContent), { uncertain: true });
+});
+
+test('view diagnostics distinguish status, media type, malformed data, and connection failure', async () => {
+  const body = { op: 'view', sessionId: 'synthetic', tab: 'current' };
+  const signal = new AbortController().signal;
+  const privateText = 'synthetic-secret@example.invalid';
+  const view = { token: 'synthetic-token', revision: 1, active: 0, waiting: 0, grants: [], proposals: [], recent: [], sessions: [], tasks: [], programs: [] };
+  for (const [status, key, code] of [
+    [401, 'readLogin', 'GC-401'], [403, 'readSource', 'GC-403'], [404, 'readRoute', 'GC-ROUTE'], [405, 'readRoute', 'GC-ROUTE'],
+    [502, 'readGateway', 'GC-GATEWAY'], [503, 'readGateway', 'GC-GATEWAY'], [504, 'readGateway', 'GC-GATEWAY'],
+  ]) {
+    const reply = async () => new Response(privateText, { status, headers: { 'Content-Type': 'text/html' } });
+    assert.deepEqual(structuredClone(await request(reply, body, signal)), { readIssue: { key, code } });
+    assert.deepEqual(structuredClone(await request(reply, { ...body, op: 'accept' }, signal)), { uncertain: true });
+  }
+  const json = (data, status = 200) => () => Response.json(data, { status });
+  const text = (type, data) => () => new Response(data, { headers: { 'Content-Type': type } });
+  const network = () => { throw new TypeError(privateText); };
+  const timeoutDuringRead = () => ({ ok: true, status: 200, headers: new Headers({ 'Content-Type': 'application/json' }),
+    async json() { throw new DOMException(privateText, 'AbortError'); } });
+  for (const [reply, key, code] of [
+    [text('text/html', privateText), 'readNonJson', 'GC-TYPE'],
+    [text('application/json', privateText), 'readInvalid', 'GC-DATA'],
+    [json({ ok: true, view: { ...view, token: '' } }), 'readInvalid', 'GC-DATA'],
+    [json({ ok: true, view, receipt: { status: 'pending' } }), 'readInvalid', 'GC-DATA'],
+    [json({ ok: false, error: privateText, uncertain: true }, 400), 'readInvalid', 'GC-DATA'],
+    [json({ ok: false, error: privateText }, 400), 'readRefused', 'GC-REFUSED'],
+    [json({ ok: false, error: '请选择本机的普通主会话。' }, 400), 'readSession', 'GC-REFUSED'],
+    [json({ ok: false, error: '仅限经核实的本人通过 DSH 界面操作。' }, 400), 'readSource', 'GC-REFUSED'],
+    [network, 'readNetwork', 'GC-NET'], [timeoutDuringRead, 'readNetwork', 'GC-NET'],
+  ]) {
+    assert.deepEqual(structuredClone(await request(reply, body, signal)), { readIssue: { key, code } });
+  }
+  assert.deepEqual(structuredClone(await request(json({ ok: true, view }), body, signal)), { view });
+  assert.match(source, /const clientVersion = '0\.1\.4'/);
+  assert.match(source, /!snapshot\.readIssue && h\('span', null, t\('clientVersion', \{ version: clientVersion \}\)\)/);
+  assert.equal([...source.matchAll(/h\(ReadStatus, \{ snapshot, t \}\)/g)].length, 2);
+  assert.doesNotMatch(source, /document\.cookie|snapshot\.detail|X-Grant-Center/);
 });
 
 test('display acknowledgement uses the current ticket and accepts only a successful bare acknowledgement', async () => {
@@ -301,7 +365,7 @@ test('refresh and display are driven by their own UI lifecycles', () => {
   assert.match(source, /addEventListener\('online', windowRestored\)/);
   assert.match(source, /if \(reads\.get\(tab\) !== read \|\| disposed\) return;/);
   assert.match(source, /if \(!scoped\.consistent\) \{\s+readFailed\(tab, 'inconsistent'/);
-  assert.match(source, /show\(tab, \{ \.\.\.previous, view: null, phase, detail/);
+  assert.match(source, /show\(tab, \{ \.\.\.previous, view: null, phase, readIssue/);
   assert.match(source, /visibleIntersection\(entry\)\) void report\(\)/);
   assert.match(source, /doc\.visibilityState !== 'visible' \|\| win\.navigator\.onLine === false/);
   assert.match(source, /reportDisplayed: proposal\.interactive === true \? reportDisplayed : undefined/);
@@ -349,7 +413,7 @@ test('owner action receipts require the shape and status for the specific comman
     headers: { 'Content-Type': 'application/jsonp' },
   }), body, signal);
   assert.deepEqual(structuredClone(jsonp), { uncertain: true });
-  assert.equal(commandNotice('accept', { error: '范围已变化。' }).detail, '范围已变化。');
+  assert.deepEqual(structuredClone(commandNotice('accept', { error: '范围已变化。' })), { kind: 'unknown', key: 'unknown' });
   assert.doesNotMatch(source,/请等待新提案|退回助手|助手可查询意见|assistant can check the decision/);
 });
 
@@ -447,9 +511,16 @@ test('a narrowing draft survives tab closure and refresh errors and still blocks
   readError = true;
   await source.refresh('current');
   assert.equal(source.getSnapshot().views.current.phase, 'unavailable');
+  assert.deepEqual(structuredClone(source.getSnapshot().views.current.readIssue), { key: 'readRefused', code: 'GC-REFUSED' });
   assert.equal(source.getSnapshot().views.current.refreshedAt, lastSuccess);
   readError = false;
+  win.navigator.onLine = false;
   await source.refresh('current');
+  assert.equal(source.getSnapshot().views.current.phase, 'offline');
+  assert.deepEqual(structuredClone(source.getSnapshot().views.current.readIssue), { key: 'offline', code: 'GC-OFFLINE' });
+  win.navigator.onLine = true;
+  await source.refresh('current');
+  assert.equal(source.getSnapshot().views.current.readIssue, undefined);
   assert.deepEqual(Array.from(source.getSnapshot().drafts.get(proposalKey(proposal)).selected), ['left']);
   assert.equal(other.getSnapshot().drafts.size, 0);
   const full = acceptPayload(proposal, ['left','right'], 15, 2);
