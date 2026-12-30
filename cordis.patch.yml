@@ -1,0 +1,3 @@
+- insert:
+    - id: dsh-grant-center
+      name: '@local/dsh-grant-center'

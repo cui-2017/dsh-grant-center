@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Grant center",
+    "description": "Open Grants in the session header to check this session, other sessions or automations. Review the exact target, limits and expiry before accepting, editing or dismissing a proposal. Only the owner can approve. Registration never runs a job. Grants start empty and native approvals stay independent. Minimal receipts remain local. Disabling or reloading ends grants but cannot undo work already started."
+  }
+}

@@ -1,0 +1,8 @@
+node_modules/
+*.tgz
+*.zip
+*.sqlite*
+*.log
+.env*
+programs.json
+coverage/
