@@ -9,16 +9,16 @@ window.__ModuleLoader__.load({
     const tabs = ['current', 'all', 'tasks'];
     const pollMs = 12_000;
     const timeoutMs = 10_000;
-    const maxSubjects = 12;
+    const maxRequestRows = 12;
     const maxReviewText = 200;
 
     const copy = {
       title: ['授权中心', 'Grant center'],
-      count: ['授权 {count}', 'Grants {count}'],
+      count: ['有效授权 {count}', '{count} active grants'],
       waiting: ['待审 {count}', '{count} pending'],
       loading: ['正在读取授权状态…', 'Loading grants…'],
-      offline: ['连接中断，状态暂不可用。', 'Connection lost. Grants are temporarily unavailable.'],
-      unavailable: ['未能读取授权状态。可刷新重试，或在本机 DSH 桌面查看。', 'Could not load grants. Refresh or check from the local DSH desktop app.'],
+      offline: ['连接中断。请重新连接以查看授权状态。', 'Connection lost. Reconnect to view grants.'],
+      unavailable: ['未能读取授权状态。请刷新重试。', 'Could not load grants. Refresh to try again.'],
       inconsistent: ['待审数量与当前范围内的申请不一致。请刷新核对。', 'The pending count does not match the requests in this scope. Refresh to check again.'],
       refreshedAt: ['上次成功刷新 {time}', 'Last successful refresh {time}'],
       viewRef: ['会话短码 {ref}', 'Session reference {ref}'],
@@ -44,16 +44,28 @@ window.__ModuleLoader__.load({
       session: ['会话', 'Session'],
       task: ['自动化任务', 'Automation task'],
       selected: ['已选 {count} / {max}', '{count} of {max} selected'],
+      noSelectedTargets: ['尚未勾选目标', 'No targets selected'],
       proposals: ['待审授权申请', 'Pending grant requests'],
       proposal: ['授权申请', 'Grant request'],
       grants: ['授权记录', 'Grants'],
+      entries: ['{count} 项', 'Items {count}'],
+      batchRef: ['批次 {ref}', 'Batch {ref}'],
+      availableEntries: ['{count} 项可用', '{count} usable'],
+      usableUses: ['可用 {count} 次', '{count} uses available'],
+      sharedUsableUses: ['共享可用 {count} 次', '{count} shared uses available'],
+      crossSessionShared: ['跨会话共享', 'Shared across sessions'],
+      earliestExpiry: ['最早到期 {time}', 'Earliest expiry {time}'],
+      scheduledExpiry: ['原有效期至 {time}', 'Scheduled expiry {time}'],
+      registeredAt: ['登记于 {time}', 'Registered {time}'],
       grantId: ['授权编号', 'Grant ID'],
       noGrants: ['此处暂无授权。', 'No grants here yet.'],
       recent: ['最近回执', 'Recent receipts'],
       noRecent: ['暂无回执。', 'No receipts yet.'],
+      routineReceipts: ['其他回执 · {count}', 'Other receipts · {count}'],
       requestUntil: ['本申请有效至 {time}', 'Request expires {time}'],
       grantUntil: ['有效至 {time}', 'Expires {time}'],
       sharedRemaining: ['同组共享剩余 {count} 次', '{count} remaining across this group'],
+      sharedTargetRemaining: ['本项最多 {count} 次（共享）', 'Up to {count} for this item (shared)'],
       remaining: ['剩余 {count} 次', '{count} remaining'],
       budgetShared: ['所选作用域共享 {count} 次', '{count} uses shared across selected scopes'],
       budgetIndependent: ['每个所选作用域各 {count} 次', '{count} uses per selected scope'],
@@ -70,6 +82,9 @@ window.__ModuleLoader__.load({
       read: ['读取一个文本文件', 'Read one text file'],
       create: ['新建一个文本文件', 'Create one text file'],
       program: ['运行一个登记程序', 'Run one registered program'],
+      readShort: ['读取文本', 'Read text'],
+      createShort: ['新建文本', 'Create text'],
+      programShort: ['运行程序', 'Run program'],
       readEffect: ['读取指定文本文件。后续经授权的读取可能把文本返回给请求操作的助手。', 'Reads the specified text file. A later authorized read can return text to the requesting assistant.'],
       createEffect: ['在指定路径新建文本文件，已有文件会保留。实际内容由后续获准的操作提交。', 'Creates a text file at the specified path. Existing files are preserved. A later authorized operation supplies the content.'],
       onlyRegister: ['授权只登记权限。实际操作另行触发。', 'This registers permission only. The operation is triggered separately.'],
@@ -104,16 +119,19 @@ window.__ModuleLoader__.load({
       statusChecking: ['待核对', 'Awaiting review'],
       newRequest: ['新建申请', 'New request'],
       checkRequest: ['提交申请以复核', 'Submit for review'],
-      fullPath: ['文本文件绝对路径', 'Absolute path to the text file'],
+      fullPaths: ['文本文件路径', 'Text file paths'],
+      pathLines: ['每行一个绝对路径。每个路径须在所选各会话的工作区内。', 'Enter one absolute path per line. Each path must be within every selected session’s workspace.'],
+      requestRows: ['{count} / {max} 项授权范围', '{count} of {max} grant scopes'],
+      requestLimit: ['路径数 × 会话数最多 {max} 项。', 'Paths × sessions may cover up to {max} scopes.'],
+      duplicatePaths: ['同一路径只填写一次。', 'Enter each path once.'],
       chooseProgram: ['选择已登记程序', 'Choose a registered program'],
       noProgram: ['本机目录暂无已登记程序。', 'The local catalog has no registered programs.'],
-      fileScopeHint: ['同一个绝对路径须位于每个所选会话自己的工作区内。', 'The same absolute path must be inside the workspace of each selected session.'],
       noSessions: ['暂无可授权的主会话。', 'No eligible main sessions.'],
       noTasks: ['暂无可授权的自动化任务。', 'No eligible automation tasks.'],
       taskHint: ['任务须使用仅查看脱敏回执的提示词。确认授权后，程序由后续符合条件的定时触发运行。', 'A task needs a result-only prompt. Once authorized, the program runs on later eligible scheduled occurrences.'],
       independent: ['每个作用域独立计次', 'Count uses separately for each scope'],
       shared: ['所选作用域共享次数', 'Share uses across selected scopes'],
-      pathError: ['请输入一个文本文件的完整绝对路径。', 'Enter the full absolute path to one text file.'],
+      pathError: ['每行须为文本文件的完整绝对路径。', 'Each line must be a full absolute path to a text file.'],
       expiredReview: ['授权已过期。', 'Grant expired.'],
     };
 
@@ -131,14 +149,31 @@ window.__ModuleLoader__.load({
     }
 
     function isAbsoluteFile(value) {
-      return value.length > 1 && !/[\u0000-\u001f]/.test(value) && !/[\\/]$/.test(value)
+      return value.length > 1 && value.length <= 2048 && value === value.trim() && !/[\\/]$/.test(value)
+        && !/[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/u.test(value)
         && /^(?:\/|[A-Za-z]:[\\/]|\\\\[^\\]+\\[^\\]+\\)/.test(value);
+    }
+
+    function fileTargets(value) {
+      const paths = value.split(/\r\n?|\n/).filter(line => line.trim());
+      if (paths.length > maxRequestRows) return { paths, error: 'requestLimit' };
+      if (paths.some(path => !isAbsoluteFile(path))) return { paths, error: 'pathError' };
+      return { paths, error: new Set(paths).size === paths.length ? undefined : 'duplicatePaths' };
+    }
+
+    function targetFields(paths, subjectCount) {
+      if (subjectCount < 1 || !paths.length || paths.length * subjectCount > maxRequestRows) return null;
+      return paths.length === 1 ? { target: paths[0] } : { targets: paths };
+    }
+
+    function selectedProposalRows(proposal, selected) {
+      return proposal.rows.filter(row => selected.includes(row.id));
     }
 
     function acceptPayload(proposal, selected, minutes, uses) {
       const time = bounded(minutes, proposal.minutes);
       const count = bounded(uses, proposal.uses);
-      const rows = proposal.rows.filter(row => selected.includes(row.id)).map(row => row.id);
+      const rows = selectedProposalRows(proposal, selected).map(row => row.id);
       if (!time || !count || !rows.length || rows.length !== selected.length) return null;
       return { op: 'accept', id: proposal.id, revision: proposal.revision, selected: rows, minutes: time, uses: count };
     }
@@ -172,7 +207,7 @@ window.__ModuleLoader__.load({
 
     async function request(fetch, body, signal) {
       try {
-        const response = await fetch('/dsh-grant-center/v1', {
+        const response = await fetch('dsh-grant-center/v1', {
           method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal,
           headers: { 'Content-Type': 'application/json', 'X-Grant-Center': '1' }, body: JSON.stringify(body),
         });
@@ -207,6 +242,57 @@ window.__ModuleLoader__.load({
       return { id, scope, subject, label, action, target, effects };
     }
 
+    const shortActions = { read: 'readShort', create: 'createShort', program: 'programShort' };
+
+    function actionSummary(rows) {
+      return [...new Set(rows.map(row => row.action).filter(action => Object.hasOwn(shortActions, action)))].map(action => shortActions[action]);
+    }
+
+    function safeReason(value) {
+      return typeof value === 'string' ? reviewText(value, maxReviewText) : null;
+    }
+
+    function briefReason(reason) {
+      if (!reason) return null;
+      const characters = Array.from(reason.replace(/\s+/gu, ' '));
+      return characters.length <= 72 ? characters.join('') : `${characters.slice(0, 72).join('')}…`;
+    }
+
+    function remainingGrantUses(grant, now) {
+      if (!['active', 'paused'].includes(grant.status) || !(grant.expires > now) || !(grant.remaining > 0)) return null;
+      return grant.action === 'create' ? 1 : grant.remaining;
+    }
+
+    function grantGroups(tab, sessionId, grants, now) {
+      const groups = new Map();
+      for (const grant of grants) {
+        const key = JSON.stringify([tab, sessionId, grant.group ? 'group' : 'grant', grant.group || grant.id]);
+        const rows = groups.get(key) ?? [];
+        rows.push(grant);
+        groups.set(key, rows);
+      }
+      return Array.from(groups, ([key, rows]) => {
+        const available = rows.filter(grant => grant.status === 'active' && remainingGrantUses(grant, now) !== null);
+        const shared = available.filter(grant => grant.shared === true);
+        const remaining = available.filter(grant => grant.shared !== true).reduce((sum, grant) => sum + remainingGrantUses(grant, now), 0);
+        const sharedPool = shared.length ? Math.min(...shared.map(grant => grant.remaining)) : 0;
+        const reasons = new Set(rows.map(grant => grant.groupReason).filter(Boolean));
+        const group = rows[0].group;
+        return {
+          key, rows, actions: actionSummary(rows), available: available.length, remaining,
+          shortRef: typeof group === 'string' ? /^[a-z0-9]{8}/i.exec(group)?.[0] : undefined,
+          created: Math.max(0, ...rows.map(grant => grant.created ?? 0)),
+          sharedRemaining: shared.every(grant => grant.action === 'create') ? Math.min(sharedPool, shared.length) : sharedPool,
+          crossSessionShared: rows.some(grant => grant.crossSessionShared === true),
+          reason: reasons.size === 1 ? reasons.values().next().value : null,
+        };
+      }).sort((a, b) => b.created - a.created);
+    }
+
+    function receiptNeedsAttention({ status }) {
+      return ['failed', 'partial', 'unknown', 'refused', 'refusal', 'invalid', 'expired', 'claimed', 'started'].includes(status);
+    }
+
     function scopedView(tab, sessionId, { grants, proposals, recent, sessions, tasks, programs, warning, waiting, viewRef }) {
       const scope = tab === 'tasks' ? 'task' : 'session';
       const hasId = item => typeof item?.id === 'string' && !!item.id;
@@ -220,12 +306,16 @@ window.__ModuleLoader__.load({
         viewRef: typeof viewRef === 'string' && /^[a-z0-9]{8}$/i.test(viewRef) ? viewRef : undefined,
         grants: visibleGrants
           .map(row => {
-            const { revision, expires, remaining, shared, status, reason } = row;
-            return { ...authorizationRow(row), revision, expires, remaining, shared, status, reason };
+            const { revision, group, groupReason, created, expires, remaining, shared, status, reason, crossSessionShared } = row;
+            const hasGroup = typeof group === 'string' && !!group;
+            return { ...authorizationRow(row), revision, group: hasGroup ? group : undefined,
+              groupReason: hasGroup ? safeReason(groupReason) : null, created: Number.isFinite(created) && created > 0 ? created : undefined,
+              expires, remaining, shared, status, reason,
+              crossSessionShared: hasGroup && row.scope === 'session' && shared === true && crossSessionShared === true };
           }),
         proposals: visibleProposals.map(item => {
           const { id, revision, reason, rows, minutes, uses, shared, until, interactive } = item;
-          return { id, revision, reason, rows: rows.map(authorizationRow), minutes, uses, shared, until, interactive: interactive === true };
+          return { id, revision, reason: safeReason(reason), rows: rows.map(authorizationRow), minutes, uses, shared, until, interactive: interactive === true };
         }),
         recent: recent.filter(item => hasId(item) && item.scope === scope && (tab !== 'current' || item.current === true))
           .map(({ id, time, label, kind, status, detail }) => ({ id, time, label, kind, status, detail })),
@@ -609,10 +699,13 @@ window.__ModuleLoader__.load({
         h('p', { className: 'dgc-detail' }, h('small', { className: 'dgc-muted' }, t('effects')), h('br'), item.effects));
     }
 
-    function ApprovalCard({ proposal, draft, update, t, locale, send, disabled, reportDisplayed, heading = 'h3' }) {
+    function ApprovalCard({ proposal, draft, update, t, locale, send, disabled, reportDisplayed, defaultExpanded, heading = 'h3' }) {
       const { editing, selected, minutes, uses, feedback } = draft ?? approvalDraft(proposal);
       const { id, revision } = proposal;
       const headingId = useId();
+      const [open, setOpen] = useState(undefined);
+      const expanded = open ?? defaultExpanded;
+      const detailId = `${headingId}-details`;
       const card = useRef(null);
       const firstScope = useRef(null);
       const modifyButton = useRef(null);
@@ -621,15 +714,15 @@ window.__ModuleLoader__.load({
       const expired = proposal.until <= Date.now();
       const payload = acceptPayload(proposal, selected, minutes, uses);
       const base = { id, revision };
-      const chosen = proposal.rows.filter(row => selected.includes(row.id));
+      const chosen = selectedProposalRows(proposal, selected);
       const readOnly = disabled || expired;
       const feedbackText = reviewText(feedback, maxReviewText);
 
       useEffect(() => {
-        if (card.current && reportDisplayed && !readOnly) {
+        if (expanded && card.current && reportDisplayed && !readOnly) {
           return observeDisplayed(card.current, () => reportDisplayed(id, revision));
         }
-      }, [id, revision, reportDisplayed, readOnly]);
+      }, [id, revision, reportDisplayed, readOnly, expanded]);
 
       function edit() {
         enterFocus.current = true;
@@ -647,10 +740,7 @@ window.__ModuleLoader__.load({
         }
       }, [editing]);
 
-      return h('article', { ref: card, className: 'dgc-item', 'aria-labelledby': headingId },
-        h('div', { className: 'dgc-row dgc-between' },
-          h(heading, { id: headingId }, t('proposal')),
-          h('span', { className: 'dgc-muted' }, expired ? t('expiredRequest') : t('requestUntil', { time: date(proposal.until, locale) }))),
+      const details = expanded && h('div', { ref: card, id: detailId, className: 'dgc-disclosure-body dgc-column' },
         proposal.reason && h('p', { className: 'dgc-detail' }, proposal.reason),
         h('ul', { className: 'dgc-column', 'aria-label': t('scope') }, (editing ? proposal.rows : chosen).map((row, index) => h('li', { key: row.id, className: 'dgc-scope' },
           editing ? h('label', { className: 'dgc-option' }, h('input', {
@@ -679,6 +769,16 @@ window.__ModuleLoader__.load({
               button(t(draft ? 'acceptNarrowed' : 'accept'), e => void send(e, payload), { className: 'dgc-primary', disabled: readOnly || !payload }),
               button(t('modify'), edit, { disabled: readOnly, ref: modifyButton }),
               button(t('cancel'), e => void send(e, { ...base, op: 'dismiss' }), { disabled: readOnly }))));
+      const summaryActions = chosen.length ? actionSummary(chosen).map(key => t(key)) : [t('noSelectedTargets')];
+      const summaryExpiry = expired ? t('expiredRequest') : t('requestUntil', { time: date(proposal.until, locale) });
+      const summary = h('span', { className: 'dgc-summary' },
+        h('strong', null, t('proposal'), ' · ', t('selected', { count: chosen.length, max: proposal.rows.length })),
+        h('span', { className: 'dgc-muted' }, [...summaryActions, summaryExpiry].join(' · ')),
+        !expanded && proposal.reason && h('span', { dir: 'auto', className: 'dgc-summary-reason' }, briefReason(proposal.reason)));
+      return h('article', { className: 'dgc-disclosure dgc-pending', 'aria-labelledby': headingId },
+        h(heading, { id: headingId }, button(summary, () => setOpen(!expanded), {
+          className: 'dgc-summary-toggle', 'aria-expanded': expanded, 'aria-controls': expanded ? detailId : undefined,
+        })), details);
     }
 
     const grantStatus = { active: 'active', paused: 'pausedState', revoked: 'revokedState', expired: 'expired', spent: 'spent', invalid: 'invalid' };
@@ -692,12 +792,15 @@ window.__ModuleLoader__.load({
     function GrantItem({ grant, t, locale, send, disabled }) {
       const [review, setReview] = useState(null);
       const base = { id: grant.id, revision: grant.revision };
-      const expired = grant.expires <= Date.now();
-      return h('li', { className: 'dgc-item' }, scopeName(t, grant), effects(t, grant),
+      const now = Date.now();
+      const expired = grant.expires <= now;
+      const remaining = remainingGrantUses(grant, now);
+      const useLabel = grant.shared !== true ? 'remaining' : grant.action === 'create' ? 'sharedTargetRemaining' : 'sharedRemaining';
+      return h('li', { className: 'dgc-column' }, scopeName(t, grant), effects(t, grant),
         h('p', { className: 'dgc-muted' }, t('grantId'), ' · ', h('code', { dir: 'auto' }, grant.id)),
         h('p', { className: 'dgc-muted' }, Object.hasOwn(grantStatus, grant.status) ? t(grantStatus[grant.status]) : grant.status,
           ' · ', t('grantUntil', { time: date(grant.expires, locale) }),
-          ' · ', t(grant.shared === true ? 'sharedRemaining' : 'remaining', { count: grant.remaining })),
+          remaining !== null && ` · ${t(useLabel, { count: remaining })}`),
         grant.reason && h('p', { className: 'dgc-detail' }, grant.reason),
         expired && grant.status === 'paused' && h('p', null, t('expiredReview')),
         review ? h('div', { className: 'dgc-column' },
@@ -711,7 +814,59 @@ window.__ModuleLoader__.load({
             grant.status === 'active'
               ? button(t('pause'), e => void send(e, { ...base, op: 'pause' }), { disabled })
               : button(t('resume'), () => setReview('resume'), { disabled: disabled || expired || grant.remaining < 1 }),
-            button(t('revoke'), () => setReview('revoke'), { disabled })));
+             button(t('revoke'), () => setReview('revoke'), { disabled })));
+    }
+
+    function GrantBatch({ batch, expanded, toggle, t, locale, send, disabled }) {
+      const detailId = useId();
+      const { rows, actions, available, remaining, sharedRemaining, reason, created, shortRef, crossSessionShared } = batch;
+      const dates = rows.map(grant => grant.expires).filter(time => Number.isFinite(time) && time > 0);
+      const expiry = Math.min(...dates);
+      const expiryKey = dates.some(time => time !== expiry) ? 'earliestExpiry' : available ? 'grantUntil' : 'scheduledExpiry';
+      const status = rows[0].status;
+      const commonStatus = !available && status !== 'active' && Object.hasOwn(grantStatus, status)
+        && rows.every(grant => grant.status === status) && grantStatus[status];
+      const metadata = [commonStatus ? t(commonStatus) : t('availableEntries', { count: available })];
+      if (remaining > 0) metadata.push(t('usableUses', { count: remaining }));
+      if (sharedRemaining > 0) metadata.push(t('sharedUsableUses', { count: sharedRemaining }));
+      if (crossSessionShared) metadata.push(t('crossSessionShared'));
+      if (dates.length) metadata.push(t(expiryKey, { time: date(expiry, locale) }));
+      const statusLine = metadata.join(' · ');
+      const summary = h('span', { className: 'dgc-summary' },
+        h('span', { className: 'dgc-batch-title' },
+          h('strong', null, actions.length ? actions.map(key => t(key)).join(' · ') : t('grants')),
+          h('span', { className: 'dgc-muted' }, t('entries', { count: rows.length })),
+          shortRef && h('span', { className: 'dgc-muted' }, t('batchRef', { ref: shortRef })),
+          !expanded && reason && h('span', { dir: 'auto', className: 'dgc-summary-reason', title: reason }, briefReason(reason))),
+        h('span', { className: 'dgc-muted' }, statusLine));
+      return h('li', { className: 'dgc-disclosure' }, button(summary, toggle, {
+        className: 'dgc-summary-toggle', 'aria-expanded': expanded, 'aria-controls': expanded ? detailId : undefined,
+      }), expanded && h('div', { id: detailId, className: 'dgc-disclosure-body dgc-column' },
+        reason && h('p', { className: 'dgc-detail', dir: 'auto' }, reason),
+        created > 0 && h('p', { className: 'dgc-muted' }, t('registeredAt', { time: date(created, locale) })),
+        h('ul', { className: 'dgc-grant-rows' }, rows.map(grant => h(GrantItem, {
+          key: JSON.stringify([grant.id, grant.revision]), grant, t, locale, send, disabled,
+        })))));
+    }
+
+    function RecentReceipts({ receipts, t, locale }) {
+      const others = receipts.filter(receipt => !receiptNeedsAttention(receipt));
+      const attention = receipts.filter(receiptNeedsAttention);
+      function renderRows(rows, important) {
+        return h('ul', { className: 'dgc-receipts' }, rows.map(receipt => {
+          const status = receipt.kind === 'proposal' && receipt.status === 'partial' ? 'partialGrant'
+            : Object.hasOwn(receiptStatus, receipt.status) ? receiptStatus[receipt.status] : 'statusRecorded';
+          return h('li', { key: receipt.id, 'data-attention': important || undefined },
+            h('div', { className: 'dgc-row' }, h('strong', { dir: 'auto' }, receipt.label), h('span', { className: 'dgc-muted' },
+              t(status), ' · ', date(receipt.time, locale))),
+            receipt.detail && h('p', { className: 'dgc-detail' }, receipt.detail));
+        }));
+      }
+      return h('section', { className: 'dgc-column' }, h('h3', null, t('recent')),
+        !receipts.length && h('p', { className: 'dgc-muted' }, t('noRecent')),
+        attention.length > 0 && renderRows(attention, true),
+        others.length > 0 && h('details', { className: 'dgc-receipt-history' },
+          h('summary', { className: 'dgc-muted' }, t('routineReceipts', { count: others.length })), renderRows(others, false)));
     }
 
     function ManualRequest({ tab, view, t, sessionId, send, close, disabled }) {
@@ -730,71 +885,91 @@ window.__ModuleLoader__.load({
       const time = bounded(minutes, duration);
       const count = bounded(uses, 100);
       const subjects = choices.filter(item => selected.includes(item.id)).map(item => item.id);
-      const target = action === 'program' ? program : file;
       const catalog = view.programs.find(item => item.id === program);
-      const validTarget = action === 'program' ? !!catalog : isAbsoluteFile(target);
+      const isProgram = action === 'program';
+      const { paths, error } = fileTargets(file);
+      const rows = subjects.length * (isProgram ? 1 : paths.length);
+      const pathError = error || (rows > maxRequestRows ? 'requestLimit' : undefined);
+      const targets = isProgram ? catalog && targetFields([program], subjects.length)
+        : !pathError && targetFields(paths, subjects.length);
       const reasonText = reviewText(reason, maxReviewText);
-      const eligible = subjects.length > 0 && subjects.length <= maxSubjects && validTarget && reasonText && time && count;
+      const eligible = targets && reasonText && time && count;
       const group = useId();
+      const pathHelp = `${group}-paths`;
       return h('div', { className: 'dgc-item' }, h('h3', null, t('newRequest')),
         task && h('div', { className: 'dgc-column' }, h('p', { className: 'dgc-muted' }, t('taskHint')),
           h('code', { lang: 'zh' }, 'Grant Center · 仅查看本轮脱敏回执，不调用原执行命令，不重跑。')),
         choices.length ? h('fieldset', null, h('legend', null, t('scope')), h('div', { className: 'dgc-options' }, choices.map(item => {
           const checked = selected.includes(item.id);
           return h('label', { key: item.id, className: 'dgc-option' },
-            h('input', { type: 'checkbox', checked, disabled: disabled || (!checked && subjects.length >= maxSubjects), onChange: () => {
+            h('input', { type: 'checkbox', checked, disabled: disabled || (!checked && subjects.length >= maxRequestRows), onChange: () => {
               setSelected(checked ? selected.filter(id => id !== item.id) : [...selected.filter(id => subjects.includes(id)), item.id]);
             } }), h('span', { dir: 'auto' }, item.label || item.id, ' ', h('small', { className: 'dgc-muted' },
               h('code', null, item.id), task && item.status === 'active' ? ` · ${t('active')}` : ''),
             task && item.target && h('small', { className: 'dgc-muted dgc-column' }, item.target)));
-        })), h('p', { className: 'dgc-muted' }, t('selected', { count: subjects.length, max: maxSubjects })))
+        })), h('p', { className: 'dgc-muted' }, t('selected', { count: subjects.length, max: maxRequestRows })))
           : h('p', null, t(task ? 'noTasks' : 'noSessions')),
         !task && textField(t('action'), h('select', { value: action, onChange: e => setAction(e.target.value) },
           ['read', 'create', 'program'].map(value => h('option', { value, key: value }, t(value))))),
-        action === 'program' ? (view.programs.length
+        isProgram ? (view.programs.length
           ? textField(t('chooseProgram'), h('select', { value: program, onChange: e => setProgram(e.target.value) },
             h('option', { value: '' }, t('chooseProgram')), view.programs.map(item => h('option', { value: item.id, key: item.id }, `${item.label} · ${item.id}`))))
           : h('p', null, t('noProgram')))
-          : textField(t('fullPath'), h('input', { autoComplete: 'off', spellCheck: false, value: file, onChange: e => setFile(e.target.value), 'aria-invalid': !!file && !validTarget })),
-        action !== 'program' && h('p', { className: 'dgc-muted' }, t('fileScopeHint')),
-        action !== 'program' && file && !validTarget && h('p', { className: 'dgc-muted' }, t('pathError')),
-        (catalog && action === 'program' || action !== 'program') && effects(t, {
-          action, target, effects: action === 'program' ? catalog.effects : t(action === 'read' ? 'readEffect' : 'createEffect'),
-        }),
+          : h('div', { className: 'dgc-column' },
+            textField(t('fullPaths'), h('textarea', { rows: 3, autoComplete: 'off', spellCheck: false, value: file, dir: 'auto',
+              onChange: e => setFile(e.target.value), 'aria-invalid': !!pathError, 'aria-describedby': pathHelp })),
+            h('div', { id: pathHelp, className: 'dgc-muted' }, h('p', null, t('pathLines')),
+              h('p', null, t(pathError || 'requestRows', { count: rows, max: maxRequestRows }))),
+            h('p', { className: 'dgc-muted' }, t(action === 'read' ? 'readEffect' : 'createEffect'))),
+        isProgram && catalog && effects(t, { action, target: program, effects: catalog.effects }),
         h(ReviewField, { label: t('reason'), value: reason, setValue: setReason, t }),
         h('div', { className: 'dgc-fields' }, numberField(t('durationInput'), minutes, duration, setMinutes), numberField(t('usesInput'), uses, 100, setUses)),
         h('fieldset', null, h('legend', null, t('usesInput')), [false, true].map(value => h('label', { key: String(value), className: 'dgc-option' },
           h('input', { type: 'radio', name: group, checked: shared === value, onChange: () => setShared(value) }), t(value ? 'shared' : 'independent')))),
         h('p', { className: 'dgc-muted' }, t('onlyRegister')),
         h('div', { className: 'dgc-row' }, button(t('checkRequest'), async e => {
-          const ok = await send(e, { op: 'propose', scope, subjects, action, target, reason: reasonText, minutes: time, uses: count, shared });
+          if (!eligible) return;
+          const ok = await send(e, { op: 'propose', scope, subjects, action, ...targets, reason: reasonText, minutes: time, uses: count, shared });
           if (ok) close();
         }, { className: 'dgc-primary', disabled: disabled || !eligible }), button(t('back'), close)));
     }
 
-    function ProposalList({ proposals, drafts, saveDraft, t, locale, send, disabled, reportDisplayed, heading }) {
-      return proposals.map(proposal => h(ApprovalCard, {
+    function ProposalList({ proposals, drafts, saveDraft, t, locale, send, disabled, reportDisplayed, revealLatest = false, heading }) {
+      const newestFirst = [...proposals].sort((a, b) => b.revision - a.revision);
+      return newestFirst.map((proposal, index) => h(ApprovalCard, {
         key: proposalKey(proposal), proposal, draft: drafts.get(proposalKey(proposal)),
         update: changes => saveDraft(proposal, changes), t, locale, send, disabled, heading,
-        reportDisplayed: proposal.interactive === true ? reportDisplayed : undefined,
+        reportDisplayed: proposal.interactive === true ? reportDisplayed : undefined, defaultExpanded: revealLatest && index === 0,
       }));
     }
 
     function Drawer({ id, sessionId, close, source, state, t, locale }) {
       const [tab, setTab] = useState('current');
       const [manual, setManual] = useState(false);
+      const [expandedBatches, setExpandedBatches] = useState(() => new Set());
       const heading = useId();
       const snapshot = state.views[tab] ?? emptyTab;
       const view = snapshot.view;
+      const currentWaiting = state.views.current?.view?.waiting ?? 0;
       const disabled = state.busy || snapshot.phase !== 'ready';
       const send = (e, body) => source.mutate(e, tab, 'panel', body);
+      const batches = view ? grantGroups(tab, sessionId, view.grants, Date.now()) : [];
       useEffect(() => source.watch(tab), [source, tab]);
+
+      function toggleBatch(key) {
+        setExpandedBatches(previous => {
+          const next = new Set(previous);
+          if (!next.delete(key)) next.add(key);
+          return next;
+        });
+      }
 
       return h('aside', { id, className: 'dgc-root dgc-panel', 'aria-labelledby': heading },
         h('div', { className: 'dgc-panel-head' },
           h('div', { className: 'dgc-row dgc-between' }, h('h2', { id: heading }, t('title')),
             button(t('close'), close)),
-          h('nav', { className: 'dgc-row', 'aria-label': t('scope') }, tabs.map(value => button(t(value), () => {
+          h('nav', { className: 'dgc-row', 'aria-label': t('scope') }, tabs.map(value => button(h(React.Fragment, null, t(value),
+            value === 'current' && currentWaiting > 0 && h('span', { className: 'dgc-count' }, t('waiting', { count: currentWaiting }))), () => {
             setTab(value);
             setManual(false);
           }, { key: value, 'aria-pressed': value === tab, disabled: state.busy }))),
@@ -808,22 +983,18 @@ window.__ModuleLoader__.load({
             view.warning && h('p', { className: 'dgc-detail', role: 'status' }, view.warning),
             manual ? h(ManualRequest, { key: tab, tab, view, t, sessionId, send, close: () => setManual(false), disabled })
               : h('div', null, button(t('newRequest'), () => setManual(true), { className: 'dgc-primary', disabled })),
-            view.proposals.length > 0 && h('section', { className: 'dgc-column' }, h('h3', null, t('proposals')),
+            view.proposals.length > 0 && h('section', { className: 'dgc-column' },
+              h('h3', null, tab === 'current' ? t('proposals') : t('waiting', { count: view.proposals.length })),
               h(ProposalList, { proposals: view.proposals, drafts: state.drafts, saveDraft: source.saveDraft, t, locale, send, disabled,
                 reportDisplayed: tab === 'current' ? source.reportDisplayed : undefined, heading: 'h4' })),
             h('section', { className: 'dgc-column' }, h('h3', null, t('grants')),
-              view.grants.length ? h('ul', { className: 'dgc-column' }, view.grants.map(grant => h(GrantItem, {
-                key: JSON.stringify([grant.id, grant.revision]), grant, t, locale, send, disabled,
+              batches.length ? h('ul', { className: 'dgc-batches' }, batches.map(batch => h(GrantBatch, {
+                key: batch.key, batch, expanded: expandedBatches.has(batch.key), toggle: () => toggleBatch(batch.key), t, locale, send, disabled,
               }))) : h('p', { className: 'dgc-muted' }, t('noGrants'))),
-            h('section', { className: 'dgc-column' }, h('h3', null, t('recent')),
-              view.recent.length ? h('ul', { className: 'dgc-column' }, view.recent.map(receipt => h('li', { key: receipt.id, className: 'dgc-item' },
-                h('strong', { dir: 'auto' }, receipt.label), h('span', { className: 'dgc-muted' },
-                  t(receipt.kind === 'proposal' && receipt.status === 'partial' ? 'partialGrant'
-                    : Object.hasOwn(receiptStatus, receipt.status) ? receiptStatus[receipt.status] : 'statusRecorded'), ' · ', date(receipt.time, locale)),
-                receipt.detail && h('p', { className: 'dgc-detail' }, receipt.detail)))) : h('p', { className: 'dgc-muted' }, t('noRecent'))))
+            h(RecentReceipts, { receipts: view.recent, t, locale }))
             : h('div', { className: 'dgc-column' },
               h('p', { role: 'status', className: 'dgc-detail' }, t(snapshot.phase), snapshot.detail && ` ${snapshot.detail}`),
-              snapshot.phase !== 'loading' && h('div', null, button(t('refresh'), () => void source.refresh(tab))))));
+              ['unavailable', 'inconsistent'].includes(snapshot.phase) && h('div', null, button(t('refresh'), () => void source.refresh(tab))))));
     }
 
     function Surface({ kind, sessionId, Portal, source, useText }) {
@@ -864,7 +1035,7 @@ window.__ModuleLoader__.load({
           view?.proposals.length > 0 && h('section', {
             className: 'dgc-stack', 'aria-label': t('proposals'),
           }, h(ProposalList, { proposals: view.proposals, drafts: state.drafts, saveDraft: source.saveDraft, t, locale,
-            reportDisplayed: source.reportDisplayed,
+            reportDisplayed: source.reportDisplayed, revealLatest: true,
             disabled: state.busy || snapshot.phase !== 'ready', send: (e, body) => source.mutate(e, 'current', 'dock', body) }))),
         open && h(Portal, { onKeyDownCapture: escape }, h(Drawer, { id, sessionId, close, source, state, t, locale })));
     }
@@ -951,7 +1122,7 @@ window.__ModuleLoader__.load({
       .dgc-root button { display: inline-flex; align-items: center; justify-content: center; gap: .35rem; min-block-size: 32px; padding: .3rem .65rem; border: 1px solid var(--dsw-alias-border-l2, GrayText); border-radius: 8px; background: var(--dsw-alias-bg-layer-1, Canvas); color: inherit; cursor: pointer; text-align: start }
       .dgc-root button:hover:not(:disabled), .dgc-root button[aria-pressed='true'], .dgc-root button[aria-expanded='true'] { background: var(--dsw-alias-bg-layer-2, Canvas) }
       .dgc-root button:disabled { opacity: .55; cursor: default }
-      .dgc-root :is(button, input, select, textarea):focus-visible { outline: 2px solid var(--dsw-alias-brand-primary, Highlight); outline-offset: 2px }
+       .dgc-root :is(button, input, select, textarea, summary):focus-visible { outline: 2px solid var(--dsw-alias-brand-primary, Highlight); outline-offset: 2px }
       .dgc-root .dgc-primary { border-color: var(--dsw-alias-brand-primary, Highlight); font-weight: 650 }
       .dgc-root .dgc-danger { border-color: var(--dsw-alias-state-error-primary, GrayText) }
       .dgc-root .dgc-trigger { white-space: nowrap; background: transparent; border-color: transparent }
@@ -968,8 +1139,23 @@ window.__ModuleLoader__.load({
       .dgc-row { display: flex; align-items: baseline; gap: .4rem .6rem; flex-wrap: wrap }
       .dgc-between { justify-content: space-between }
       .dgc-column, .dgc-item, .dgc-fields { display: grid; gap: .5rem; min-inline-size: 0 }
-      .dgc-item { padding: .7rem; border-radius: 10px; border: 1px solid var(--dsw-alias-border-l1, GrayText); background: var(--dsw-alias-bg-base, Canvas) }
-      .dgc-root ul { list-style: none; padding: 0 }
+       .dgc-item { padding: .7rem; border-radius: 10px; border: 1px solid var(--dsw-alias-border-l1, GrayText); background: var(--dsw-alias-bg-base, Canvas) }
+       .dgc-root ul { list-style: none; padding: 0 }
+       .dgc-batches { display: grid; gap: .3rem }
+       .dgc-disclosure { min-inline-size: 0; border-block-end: 1px solid var(--dsw-alias-border-l1, GrayText) }
+       .dgc-pending { border: 1px solid var(--dsw-alias-state-warn-primary, GrayText); border-radius: 8px; background: var(--dsw-alias-bg-layer-1, Canvas) }
+       .dgc-root .dgc-summary-toggle { display: flex; justify-content: space-between; inline-size: 100%; padding: .5rem .6rem; border-color: transparent; background: transparent }
+       .dgc-summary-toggle::after { content: ''; flex: none; inline-size: .4em; block-size: .4em; margin: .1em .25em 0 0; border: solid currentColor; border-width: 0 1px 1px 0; transform: rotate(45deg) }
+       .dgc-summary-toggle[aria-expanded='true']::after { transform: rotate(225deg) }
+       .dgc-summary { display: grid; min-inline-size: 0; gap: .2rem }
+       .dgc-batch-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: .12rem .45rem; min-inline-size: 0 }
+       .dgc-batch-title > .dgc-summary-reason { flex: 1 1 3ch; min-inline-size: 0 }
+       .dgc-summary-reason { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+       .dgc-disclosure-body { padding: .45rem .65rem .65rem }
+       .dgc-grant-rows > li + li { margin-block-start: .6rem; padding-block-start: .6rem; border-block-start: 1px solid var(--dsw-alias-border-l1, GrayText) }
+       .dgc-receipts > li { padding: .3rem 0 .3rem .5rem; border-inline-start: 1px solid var(--dsw-alias-border-l1, GrayText) }
+       .dgc-receipts > li[data-attention] { border-inline-start-color: var(--dsw-alias-state-warn-primary, GrayText) }
+       .dgc-receipt-history > summary { cursor: pointer; padding-block: .25rem }
       .dgc-scope { display: grid; gap: .2rem; border-inline-start: 2px solid var(--dsw-alias-border-l2, GrayText); padding-inline-start: .5rem }
       .dgc-muted { color: var(--dsw-alias-label-secondary, CanvasText); font-size: .9em }
       .dgc-detail { white-space: pre-wrap; unicode-bidi: plaintext }

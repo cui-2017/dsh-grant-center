@@ -7,7 +7,7 @@ import { makeStore } from './lib/store.mjs'
 import { makeSchedule } from './lib/schedule.mjs'
 import { makeOperations } from './lib/operations.mjs'
 import { registerHostEvidence, makeSessions, makeOrigins, installTools, workspaceRoots } from './lib/host.mjs'
-import { isDesktopHost, makeDesktopAdmission } from './lib/transport.mjs'
+import { browserLogin, isDesktopHost, makeDesktopAdmission, requestTransport } from './lib/transport.mjs'
 import { makeEndpoint, route } from './lib/web.mjs'
 import { check, digest } from './lib/values.mjs'
 
@@ -63,11 +63,16 @@ export function mount(ctx,{dir,file,resolveRecurringOccurrence,operations,hostEv
       onDue:center.onDue,onInvalidate:center.onInvalidate,checkSession:sessions.check,
       captureSession:sessions.binding,resolveRecurringOccurrence
     }))
-    const admitDesktop=makeDesktopAdmission(ctx,()=>isNativeDesktop(ctx))
-    const origins=makeOrigins(ctx,admitDesktop)
+    const origin=ctx.webServer.getOrigin(), expected=new URL(origin)
+    const transport={
+      admitDesktop:makeDesktopAdmission(ctx,()=>isNativeDesktop(ctx)),
+      admitWeb:(req,peer)=>ctx.connection.admit(req).peer===peer&&browserLogin(ctx,peer),
+    }
+    const identify=(req,peer)=>requestTransport(req,peer,expected,transport)
+    const origins=makeOrigins(ctx,identify)
     cleanup.push(origins.dispose)
     cleanup.push(installTools(ctx,center,sessions,origins))
-    const handler=makeEndpoint({origin:ctx.webServer.getOrigin(),center,sessions,admitDesktop})
+    const handler=makeEndpoint({origin,center,sessions,identify})
     cleanup.push(ctx.webServer.register({kind:'exact',path:route,auth:'required',handler}))
     const timer=setInterval(()=>{try{center.sweep()}catch{/* Clock rollback already stops grants. */}},15000)
     timer.unref?.();cleanup.push(()=>clearInterval(timer))

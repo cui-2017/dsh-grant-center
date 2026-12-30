@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
+import { Agent as HttpAgent, request as httpRequest } from 'node:http'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import { Readable } from 'node:stream'
@@ -159,24 +160,36 @@ test('unknown host evidence is refused and service availability changes invalida
   f.services.hostEvidence.stateOf=()=>{throw new Error('unavailable projection')}
   assert.equal((await f.tool('grant_status',{},'B')).status,'unavailable')
 })
-test('official Cordis derived plugin registers host evidence and authenticates browser and Desktop requests',{
-  skip:process.env.DSH_GRANT_TEST_OFFICIAL!=='1',timeout:5000,
+test('official Cordis derived plugin authenticates Desktop and Token browser requests end to end',{
+  skip:process.env.DSH_GRANT_TEST_OFFICIAL!=='1',timeout:10000,
 },async t=>{
   const fromInstall=createRequire(path.join(process.env.DSH_INSTALL_DIR,'package.json'))
   const load=name=>import(pathToFileURL(fromInstall.resolve(name)).href)
-  const [cordis,connectionPlugin,{default:SessionData},{default:SessionProjections},{Session},{z},desktopAuthentication,{default:WebServer}]=await Promise.all([
+  const [cordis,connectionPlugin,{default:SessionData},{default:SessionProjections},{Session},{z},desktopAuthentication,{default:WebServer},tokenPlugin,{default:DeviceHub}]=await Promise.all([
     load('@deepseek-ai/cordis'),load('@deepseek-ai/dsh-client-connection'),load('@deepseek-ai/dsh-session-data-persisted'),
     load('@deepseek-ai/dsh-session-projection'),load('@deepseek-ai/dsh-session-store'),load('zod'),load('@deepseek-ai/dsh-host-authentication-desktop'),
-    load('@deepseek-ai/dsh-host-webserver'),
+    load('@deepseek-ai/dsh-host-webserver'),load('@deepseek-ai/dsh-host-authentication-token'),load('@deepseek-ai/dsh-device-hub'),
   ])
   const ctx=new cordis.Context(),f=fixture(t,{execPolicy:false,mountDirectly:false})
   t.after(()=>ctx.fiber.dispose())
   const official=new Set(['connection','connection:authentication','sessionData','sessionProjections','webServer'])
   for(const key of inject)if(!official.has(key))ctx.provide(key,f.ctx[key])
   await ctx.plugin(WebServer,{host:'127.0.0.1',port:0,compression:'none'})
-  await ctx.plugin(connectionPlugin)
+  const authority='grant-fixture.internal',secondAuthority='grant-proxy.internal'
+  await ctx.plugin(connectionPlugin,{trustedHosts:[authority,secondAuthority]})
   await ctx.plugin(SessionData)
   await ctx.plugin(SessionProjections)
+  await ctx.plugin(DeviceHub)
+  const credentials=new Map()
+  ctx.provide('credentials',{
+    readRecord:async key=>credentials.get(key),
+    async modifyRecord(key,update){
+      const next=await update(credentials.get(key))
+      if(next!==undefined)credentials.set(key,next)
+      return credentials.get(key)
+    },
+  })
+  await ctx.plugin(tokenPlugin,{cookieMaxAgeDays:1})
   const runtime={platform:'win32',versions:{electron:process.versions.electron},connected:true,send() {}}
   assert.equal(isDesktopHost(ctx,desktopAuthentication,cordis,runtime),false)
   const secret=randomBytes(32).toString('base64url')
@@ -207,9 +220,25 @@ test('official Cordis derived plugin registers host evidence and authenticates b
     ctx.emit('agent/inbox/inserted',{agent,message})
     return new Response('{}',{headers:{'content-type':'application/json'}})
   }})
-  const send=(route,headers,body={})=>fetch(`${base}${route}`,{
-    method:'POST',headers:{...headers,'content-type':'application/json','x-grant-center':'1'},body:JSON.stringify(body),
-  })
+  const carrier=new HttpAgent({keepAlive:true,maxSockets:1})
+  t.after(()=>carrier.destroy())
+  function http(method,route,headers,body) {
+    return new Promise((resolve,reject)=>{
+      const request=httpRequest(`${base}${route}`,{method,headers,agent:carrier},response=>{
+        const chunks=[]
+        response.on('data',chunk=>chunks.push(chunk))
+        response.on('error',reject)
+        response.on('end',()=>{
+          const received=new Headers()
+          for(let index=0;index<response.rawHeaders.length;index+=2)received.append(response.rawHeaders[index],response.rawHeaders[index+1])
+          resolve(new Response(Buffer.concat(chunks),{status:response.statusCode,headers:received}))
+        })
+      })
+      request.on('error',reject)
+      request.end(body)
+    })
+  }
+  const send=(route,headers,body={})=>http('POST',route,{...headers,'content-type':'application/json','x-grant-center':'1'},JSON.stringify(body))
   async function prompt(req) {
     f.turn++
     message={id:`official-demo-${f.turn}`,role:'user',content:[textBlock('Read a synthetic report')],source:{kind:'user',rpcId:`official-rpc-${f.turn}`}}
@@ -241,6 +270,84 @@ test('official Cordis derived plugin registers host evidence and authenticates b
     {authorization:browser.authorization}]) {
     const response=await send(route,headers,view)
     assert.equal(response.status,400)
+    await response.text()
+  }
+
+  const entries=[]
+  ctx.emit('webserver/entry-url',`http://${authority}/`,entries)
+  const start=new URL(entries.find(entry=>entry.label==='dsh web').url)
+  const chrome='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+  const mobile='Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1'
+  async function login(host,userAgent,operator=false){
+    const query=new URLSearchParams(start.search)
+    if(operator)query.set('interactions','answer')
+    const response=await http('GET',`${operator?connectionPlugin.CONNECT_PATH:'/'}?${query}`,{host,'user-agent':userAgent})
+    assert.equal(response.status,operator?302:303)
+    const cookie=response.headers.getSetCookie()[0]?.split(';')[0]
+    assert.equal(typeof cookie,'string')
+    await response.text()
+    return {host,cookie,'user-agent':userAgent}
+  }
+  const loginBrowser=await login(authority,chrome)
+  const remote={...loginBrowser,origin:`http://${authority}`}
+  await prompt(remote)
+  const pending=await f.tool('grant_preflight',{...pre,requests:['web-fixture.txt','other-web.txt'].map(target=>({...reader,target}))})
+  assert.equal(pending.status,'pending')
+  const remoteView=await (await send(route,remote,view)).json()
+  const secondTab=await (await send(route,remote,view)).json()
+  const webCard=remoteView.view.proposals.find(item=>item.id===pending.id)
+  assert.equal(webCard.rows.length,2)
+  assert.equal(secondTab.view.proposals.find(item=>item.id===pending.id).revision,webCard.revision)
+  const displayed={...view,op:'displayed',token:remoteView.view.token,id:pending.id,revision:webCard.revision}
+  const sameAuthorityHttps={...remote,origin:`https://${authority}`,'sec-fetch-site':'same-origin'}
+  const denied=await send(route,sameAuthorityHttps,displayed)
+  assert.equal(denied.status,400)
+  await denied.text()
+  const displayedResponse=await send(route,remote,displayed)
+  assert.deepEqual(await displayedResponse.json(),{ok:true})
+  assert.deepEqual((await f.tool('grant_status',{id:pending.id})).displayedOn,['web'])
+  const desktopView=await (await send(route,desktop,view)).json()
+  assert.deepEqual(await (await send(route,desktop,{...displayed,token:desktopView.view.token})).json(),{ok:true})
+  const decision=await send(route,remote,{...view,...grantBody(remoteView.view,webCard),selected:[webCard.rows[0].id],minutes:10,uses:1})
+  const narrowed=await decision.json()
+  assert.equal(narrowed.receipt.status,'accepted')
+  assert.deepEqual(narrowed.view.grants.map(({target})=>target),['web-fixture.txt'])
+  const staleTab=await send(route,remote,{...view,...grantBody(secondTab.view,webCard)})
+  assert.equal(staleTab.status,400)
+  await staleTab.text()
+  const receipt=await f.tool('grant_status',{id:pending.id})
+  assert.equal(receipt.status,'accepted')
+  assert.deepEqual(new Set(receipt.displayedOn),new Set(['desktop','web']))
+  assert.equal((await f.tool('grant_use',{id:receipt.grants[0],operationId:'remote-browser-run-1'})).status,'ok')
+  assert.equal(f.runs,1)
+
+  const phone={...await login(secondAuthority,mobile),origin:`https://${secondAuthority}`,'sec-fetch-site':'same-origin',
+    'x-forwarded-proto':'https'}
+  const phoneView=await send(route,phone,view)
+  assert.equal(phoneView.status,200)
+  await phoneView.text()
+  const phonePeer=scoped.connection.admit({headers:phone}).peer
+  assert.equal(scoped.get('deviceHub').lookup(phonePeer).kind,'phone')
+  const webPeer=scoped.connection.admit({headers:remote}).peer
+  assert.equal(scoped.get('deviceHub').lookup(webPeer).kind,'browser')
+  await webPeer.dispose()
+  const disconnected=await f.tool('grant_status')
+  assert.equal(disconnected.grants,undefined)
+  assert.match(disconnected.detail,/认证连接已断开/)
+  const reconnected=await send(route,remote,view)
+  assert.equal(reconnected.status,200)
+  await reconnected.text()
+  assert.notEqual(scoped.connection.admit({headers:remote}).peer,webPeer)
+  assert.match((await f.tool('grant_status')).detail,/认证连接已断开/)
+  await assert.rejects(f.tool('grant_use',{id:receipt.grants[0],operationId:'remote-browser-run-2'}),/无法核实本机本人/)
+
+  const operator={...await login(authority,chrome,true),origin:remote.origin,'sec-fetch-site':'same-origin'}
+  await prompt(operator)
+  await assert.rejects(f.tool('grant_preflight',pre),/无法核实本机本人/)
+  for(const [headers,status] of [[operator,400],[loginBrowser,400],[{...remote,'sec-fetch-site':'cross-site'},403],
+    [{...remote,origin:'null'},403],[{...remote,host:'untrusted-fixture.invalid',origin:'http://untrusted-fixture.invalid'},403]]){
+    const response=await send(route,headers,view)
+    assert.equal(response.status,status)
     await response.text()
   }
 })

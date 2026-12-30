@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { makeDesktopAdmission } from '../lib/transport.mjs'
+import { makeDesktopAdmission, requestTransport } from '../lib/transport.mjs'
 
 const host = '127.0.0.1:39091'
 const cookie = `dsh-desktop-session=${'a'.repeat(43)}`
@@ -63,4 +63,24 @@ test('Desktop fallback rejects mixed proof, proxy headers, ambiguous raw input a
   const unrelated = `dsh-desktop-session=${'b'.repeat(43)}`
   assert.equal(admit({ ...req, headers: { ...req.headers, cookie: unrelated }, rawHeaders: ['Host', host, 'Cookie', unrelated] }, peer), false)
   assert.equal(assertions.calls, 1)
+})
+
+test('remote protocol fences require canonical origin, matching raw headers and verified transport', () => {
+  const expected=new URL(`http://${host}`),peer=owner()
+  const remote='grant-fixture.internal',origin=`http://${remote}`
+  const authorized={admitWeb:(_req,actual)=>actual===peer,admitDesktop:()=>assert.fail('origin must not use Desktop admission')}
+  const request=(headers,rawHeaders=Object.entries(headers).flat())=>({method:'POST',headers,rawHeaders})
+  assert.deepEqual(requestTransport(request({host:remote,origin}),peer,expected,authorized),{channel:'web',origin,remote:true})
+  assert.equal(requestTransport(request({host:remote,origin:`https://${remote}`}),peer,expected,authorized),null)
+  for(const headers of [
+    {host:remote,origin:`${origin}/`},{host:remote,origin:`${origin}:80`},{host:remote,origin:'null'},
+    {host:remote,origin:`http://abc@${remote}`},{host:'other.internal',origin},
+    {host:remote,origin,'sec-fetch-site':'same-site'}, {host:remote,origin,'sec-fetch-mode':'navigate'},
+    {host:remote,origin,'sec-fetch-dest':'iframe'}, {host:'127.0.0.2',origin:'http://127.0.0.2'},
+  ]) assert.equal(requestTransport(request(headers),peer,expected,authorized),null)
+  const raw=['Host',remote,'Origin',origin]
+  assert.equal(requestTransport(request({host:remote,origin},[...raw,'Host',remote]),peer,expected,authorized),null)
+  assert.equal(requestTransport(request({host:remote,origin},[...raw,'Origin',origin]),peer,expected,authorized),null)
+  assert.equal(requestTransport(request({host:remote,origin,'sec-fetch-site':'same-origin'},raw),peer,expected,authorized),null)
+  assert.equal(requestTransport(request({host:remote,origin}),owner(),expected,authorized),null)
 })

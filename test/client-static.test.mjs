@@ -10,10 +10,12 @@ const end = source.indexOf('    function button', start);
 assert.ok(start >= 0 && end > start);
 // Load the input, response, and state functions without mounting React or DSH.
 const { bounded, reviewText, isAbsoluteFile, acceptPayload, approvalDraft, matchesDraft, proposalKey, controller,
-  request, commandNotice, scopedView, noticeFor, visibleIntersection, displayPayload, recordDisplayAttempt } = runInNewContext(
+  request, commandNotice, scopedView, noticeFor, visibleIntersection, displayPayload, recordDisplayAttempt, fileTargets, targetFields,
+  grantGroups, briefReason, receiptNeedsAttention, remainingGrantUses, selectedProposalRows, actionSummary } = runInNewContext(
   `${source.slice(start, end)}\n({ bounded, reviewText, isAbsoluteFile, acceptPayload, approvalDraft, matchesDraft, proposalKey,
-    controller, request, commandNotice, scopedView, noticeFor, visibleIntersection, displayPayload, recordDisplayAttempt });`,
-  { AbortController, timeoutMs: 10_000, pollMs: 12_000 },
+    controller, request, commandNotice, scopedView, noticeFor, visibleIntersection, displayPayload, recordDisplayAttempt, fileTargets,
+    targetFields, grantGroups, briefReason, receiptNeedsAttention, remainingGrantUses, selectedProposalRows, actionSummary });`,
+  { AbortController, timeoutMs: 10_000, pollMs: 12_000, maxRequestRows: 12, maxReviewText: 200 },
 );
 
 test('the lazy factory targets only the two additive conversation slots', () => {
@@ -41,6 +43,18 @@ test('approval preserves exact IDs and only accepts narrowing', () => {
   assert.equal(bounded('10080', 10080), 10080);
 });
 
+test('proposal summaries follow the narrowed selection, including an empty selection', () => {
+  const proposal = { id: 'proposal', revision: 1, minutes: 30, uses: 1,
+    rows: [{ id: 'read', action: 'read' }, { id: 'create', action: 'create' }] };
+  const chosen = selectedProposalRows(proposal, ['create']);
+  assert.equal(chosen.length, 1);
+  assert.deepEqual(Array.from(actionSummary(chosen)), ['createShort']);
+  assert.deepEqual(Array.from(actionSummary(selectedProposalRows(proposal, []))), []);
+  assert.equal(acceptPayload(proposal, [], 30, 1), null);
+  assert.match(source, /summaryActions = chosen\.length \? actionSummary\(chosen\).*t\('noSelectedTargets'\)/);
+  assert.match(source, /t\('proposal'\), ' · ', t\('selected', \{ count: chosen\.length, max: proposal\.rows\.length \}\)/);
+});
+
 test('manual file requests require path input to be absolute', () => {
   assert.equal(isAbsoluteFile('C:\\synthetic\\note.txt'), true);
   assert.equal(isAbsoluteFile('/synthetic/note.txt'), true);
@@ -48,6 +62,133 @@ test('manual file requests require path input to be absolute', () => {
   assert.equal(isAbsoluteFile('synthetic/note.txt'), false);
   assert.equal(isAbsoluteFile('/synthetic/'), false);
   assert.equal(isAbsoluteFile('/file.txt\n/other.txt'), false);
+});
+
+test('manual file requests preserve exact targets and limit every target–subject pair', () => {
+  const input = 'C:\\synthetic\\first file.txt\r\n\r\n/synthetic/第二.txt';
+  const { paths, error } = fileTargets(input);
+  assert.equal(error, undefined);
+  assert.deepEqual(Array.from(paths), ['C:\\synthetic\\first file.txt', '/synthetic/第二.txt']);
+  assert.deepEqual(structuredClone(targetFields(paths, 6)), { targets: Array.from(paths) });
+  assert.equal(targetFields(paths, 7), null);
+  assert.equal(targetFields(paths, 0), null);
+  assert.equal(targetFields([], 1), null);
+  assert.deepEqual(structuredClone(targetFields(['/synthetic/one.txt'], 12)), { target: '/synthetic/one.txt' });
+  assert.equal(targetFields(['/synthetic/one.txt'], 13), null);
+  const twelve = Array.from({ length: 12 }, (_, index) => `/synthetic/file ${index}.txt`);
+  assert.deepEqual(structuredClone(targetFields(fileTargets(twelve.join('\n')).paths, 1)), { targets: twelve });
+  assert.equal(fileTargets([...twelve, '/synthetic/extra.txt'].join('\n')).error, 'requestLimit');
+  assert.equal(fileTargets('/synthetic/one.txt\n/synthetic/one.txt').error, 'duplicatePaths');
+  for (const invalid of ['/valid.txt\nnot-absolute.txt', '/trailing.txt ', '/a\u200b.txt', `/${'x'.repeat(2048)}`]) {
+    assert.equal(fileTargets(invalid).error, 'pathError');
+  }
+});
+
+test('grant batches stay scoped, keep stable keys across refreshes, and count a shared pool once', () => {
+  const base = { id: 'one', group: 'batch', status: 'active', revision: 1, remaining: 5, shared: true, expires: 300,
+    action: 'read', scope: 'session', subject: 'first', groupReason: 'Batch reason', created: 70, reason: 'Private row history' };
+  const grants = [base,
+    { ...base, id: 'two', action: 'create', subject: 'other' },
+    { ...base, id: 'three', status: 'paused' },
+    { ...base, id: 'four', group: 'independent', status: 'active', shared: false, remaining: 2, groupReason: undefined, created: 80 },
+    { ...base, id: 'five', group: 'independent', status: 'active', shared: false, remaining: 3, groupReason: undefined, created: 80 },
+    { ...base, id: 'six', group: 'independent', status: 'expired', shared: false, remaining: 9, groupReason: undefined, created: 80 },
+    { ...base, id: 'batch', group: undefined, status: 'revoked', groupReason: 'Unattributed', created: undefined },
+    { ...base, id: 'legacy', group: undefined, status: 'active', expires: 100, remaining: 5, created: undefined }];
+  const view = { grants, waiting: 0, proposals: [], recent: [], sessions: [], tasks: [], programs: [] };
+  const current = scopedView('current', 'first', view);
+  const all = scopedView('all', 'first', view);
+  const batches = grantGroups('current', 'first', current.grants, 100);
+  const [independent, shared, legacy1, legacy2] = batches;
+  assert.equal(batches.length, 4);
+  assert.equal(independent.rows.length, 3);
+  assert.equal(independent.created, 80);
+  assert.equal(independent.available, 2);
+  assert.equal(independent.remaining, 5);
+  assert.equal(independent.reason, null);
+  assert.equal(shared.rows.length, 2);
+  assert.equal(shared.available, 1);
+  assert.equal(shared.remaining, 0);
+  assert.equal(shared.sharedRemaining, 5);
+  assert.equal(shared.reason, 'Batch reason');
+  assert.equal(grantGroups('all', 'first', all.grants, 100)[1].sharedRemaining, 5);
+  assert.deepEqual(Array.from(grantGroups('all', 'first', all.grants, 100)[1].actions), ['readShort', 'createShort']);
+  assert.equal(legacy1.reason, null);
+  assert.equal(legacy1.available, 0);
+  assert.equal(legacy2.available, 0);
+  assert.equal(legacy2.sharedRemaining, 0);
+  assert.notEqual(legacy1.key, legacy2.key);
+  assert.notEqual(legacy1.key, shared.key);
+  assert.notEqual(shared.key, grantGroups('all', 'first', all.grants, 100)[1].key);
+  assert.notEqual(shared.key, grantGroups('current', 'other', current.grants, 100)[1].key);
+  const refreshed = grantGroups('current', 'first', current.grants.map(grant => ({ ...grant, revision: 2 })), 100);
+  assert.equal(refreshed[1].key, shared.key);
+  const conflict = grantGroups('all', 'first', [base, { ...base, id: 'unrelated', groupReason: 'Different reason' }], 100);
+  assert.equal(conflict[0].reason, null);
+  assert.equal(briefReason('line one\nline two'), 'line one line two');
+  assert.equal(briefReason('😀'.repeat(80)), `${'😀'.repeat(72)}…`);
+});
+
+test('approval details stay explicit and urgent receipts stay visible', () => {
+  for (const status of ['partial', 'failed', 'unknown', 'refused', 'invalid']) assert(receiptNeedsAttention({ status }));
+  for (const status of ['accepted', 'ok', 'covered']) assert.equal(receiptNeedsAttention({ status }), false);
+  assert.match(source, /revealLatest: true/);
+  assert.match(source, /defaultExpanded: revealLatest && index === 0/);
+  assert.match(source, /if \(expanded && card\.current && reportDisplayed/);
+  assert.match(source, /expanded && h\('div', \{ ref: card, id: detailId/);
+  assert.match(source, /key: batch\.key, batch, expanded: expandedBatches\.has\(batch\.key\)/);
+  assert.match(source, /attention\.length > 0 && renderRows\(attention, true\)/);
+  assert.match(source, /value === 'current' && currentWaiting > 0/);
+  assert.match(source, /count: \['有效授权 \{count\}', '\{count\} active grants'\]/);
+});
+
+test('batch references distinguish matching entries and the cross-session label requires host confirmation', () => {
+  const create = { scope: 'session', subject: 'owner', action: 'create', status: 'active', expires: 200, remaining: 4, shared: true, created: 70 };
+  const grants = [
+    { ...create, id: 'first', group: 'abc1def0-e004-4b48-8b06-17ae603bc621', crossSessionShared: true },
+    { ...create, id: 'second', group: 'abc1def1-e004-4b48-8b06-17ae603bc621' },
+    { ...create, id: 'third', group: 'abc1def2-e004-4b48-8b06-17ae603bc621', crossSessionShared: 'true' },
+    { ...create, id: 'fourth', group: 'abc1def3-e004-4b48-8b06-17ae603bc621', shared: false, crossSessionShared: true },
+    { ...create, id: 'deadbeef-private-legacy-id', crossSessionShared: true },
+    { ...create, id: 'excluded-other', group: 'abc1def0-e004-4b48-8b06-17ae603bc621', subject: 'other', crossSessionShared: true },
+  ];
+  const view = { grants, waiting: 0, proposals: [], recent: [], sessions: [], tasks: [], programs: [] };
+  const current = scopedView('current', 'owner', view);
+  const batches = grantGroups('current', 'owner', current.grants, 100);
+  assert.deepEqual(Array.from(batches, batch => batch.shortRef), ['abc1def0', 'abc1def1', 'abc1def2', 'abc1def3', undefined]);
+  assert.deepEqual(Array.from(batches, batch => batch.crossSessionShared), [true, false, false, false, false]);
+  assert.doesNotMatch(JSON.stringify(batches[0]), /excluded-other/);
+  const task = { ...grants[0], id: 'task-grant', subject: 'task', scope: 'task' };
+  const tasks = scopedView('tasks', 'owner', { ...view, grants: [task] });
+  assert.equal(grantGroups('tasks', 'owner', tasks.grants, 100)[0].crossSessionShared, false);
+  assert.match(source, /shortRef && h\('span', \{ className: 'dgc-muted' \}, t\('batchRef', \{ ref: shortRef \}\)\)/);
+  assert.match(source, /if \(crossSessionShared\) metadata\.push\(t\('crossSessionShared'\)\)/);
+  assert.match(source, /\.dgc-batch-title \{ display: flex; flex-wrap: wrap/);
+});
+
+test('one-shot file creation limits usable counts without hiding repeatable read budgets', () => {
+  const now = 100;
+  const create = { group: 'batch', action: 'create', status: 'active', expires: 200, remaining: 4, shared: false };
+  const targets = ['first', 'second', 'third'].map(id => ({ ...create, id }));
+  const aggregate = rows => grantGroups('current', 'owner', rows, now)[0];
+  assert.equal(aggregate(targets).remaining, 3);
+  assert.equal(aggregate([...targets, { ...create, id: 'read', action: 'read' }]).remaining, 7);
+  const shared = targets.map(target => ({ ...target, shared: true }));
+  assert.equal(aggregate(shared).sharedRemaining, 3);
+  assert.equal(aggregate(shared.map(target => ({ ...target, remaining: 2 }))).sharedRemaining, 2);
+  assert.equal(aggregate([{ ...shared[0], status: 'spent' }, { ...shared[1], status: 'paused' }, shared[2]]).sharedRemaining, 1);
+  assert.equal(aggregate([...shared, { ...shared[0], id: 'read', action: 'read' }]).sharedRemaining, 4);
+  assert.equal(remainingGrantUses({ ...create, action: 'read' }, now), 4);
+  assert.equal(remainingGrantUses(create, now), 1);
+  assert.equal(remainingGrantUses(shared[0], now), 1);
+  for (const status of ['spent', 'revoked', 'expired', 'invalid']) {
+    assert.equal(remainingGrantUses({ ...create, status, remaining: 3 }, now), null);
+  }
+  assert.equal(remainingGrantUses({ ...create, expires: now }, now), null);
+  assert.equal(remainingGrantUses({ ...create, remaining: 0 }, now), null);
+  assert.match(source, /remaining !== null && ` · \$\{t\(useLabel/);
+  assert.match(source, /dgc-batch-title/);
+  assert.match(source, /expanded && h\('div', \{ id: detailId[\s\S]*?t\('registeredAt'/);
 });
 
 test('proposal and feedback text preserves ordinary line breaks within the Host limit', () => {
@@ -63,14 +204,19 @@ test('proposal and feedback text preserves ordinary line breaks within the Host 
   assert.equal(reviewText('字段\u200b内容', 200), null);
 });
 
-test('request uses one same-origin JSON POST with the supplied tab and token', async () => {
+test('request uses one same-origin relative JSON POST with the supplied tab and token', async () => {
   const body = { op: 'dismiss', id: 'proposal', revision: 4, sessionId: 'session', tab: 'all', token: randomUUID() };
   const view = { token: randomUUID(), revision: 5, active: 1, waiting: 0, grants: [], proposals: [], recent: [], sessions: [], tasks: [], programs: [] };
   const signal = new AbortController().signal;
   let calls = 0;
   const response = await request((url, options) => {
     calls += 1;
-    assert.equal(url, '/dsh-grant-center/v1');
+    assert.equal(url, 'dsh-grant-center/v1');
+    for (const [page, expected] of [
+      ['https://mock.invalid/ui/', 'https://mock.invalid/ui/dsh-grant-center/v1'],
+      ['http://192.0.2.42:3070/ui/?session=synthetic', 'http://192.0.2.42:3070/ui/dsh-grant-center/v1'],
+      ['dsh-app://app/', 'dsh-app://app/dsh-grant-center/v1'],
+    ]) assert.equal(new URL(url, new URL('./', page)).href, expected);
     assert.equal(options.method, 'POST');
     assert.equal(options.credentials, 'same-origin');
     assert.equal(options.cache, 'no-store');
@@ -118,7 +264,7 @@ test('display acknowledgement uses the current ticket and accepts only a success
   assert.equal(displayPayload('session', ticket, undefined, 8000), null);
   const signal = new AbortController().signal;
   const result = await request((url, init) => {
-    assert.equal(url, '/dsh-grant-center/v1');
+    assert.equal(url, 'dsh-grant-center/v1');
     assert.equal(init.credentials, 'same-origin');
     assert.deepEqual(JSON.parse(init.body), structuredClone(body));
     return Response.json({ ok: true });

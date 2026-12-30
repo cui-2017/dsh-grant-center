@@ -131,13 +131,29 @@ test('the presentation reference is scoped to the center and initiating session'
   f.registry.get('A').binding='binding-A'
   const waiting=f.service.decision('A',local.id,true)
   assert.equal(waiting.viewRef,a.viewRef);assert.equal(waiting.display,'unconfirmed')
+  assert.deepEqual(waiting.displayedOn,[])
+  assert.throws(()=>f.service.displayed('A',local.id,local.revision,'renderer'))
+  f.service.displayed('A',local.id,local.revision,'web')
+  f.service.displayed('A',local.id,local.revision,'web')
+  const webOnly={...waiting,display:'visible',displayedOn:['web']}
+  assert.deepEqual(f.service.decision('A',local.id,true),webOnly)
+  const model=f.service.forModel('A',{request:true}).proposals
+  assert.deepEqual(model.map(({id,viewRef,display,displayedOn})=>({id,viewRef,display,displayedOn})),[
+    {id:local.id,viewRef:a.viewRef,display:'visible',displayedOn:['web']},
+  ])
+  assert.equal(f.service.forModel('A',{}).proposals,undefined)
+  assert.deepEqual(f.service.forModel('B',{request:true}).proposals,[])
   f.service.displayed('A',local.id,local.revision)
-  assert.deepEqual(f.service.decision('A',local.id,true),{...waiting,display:'visible'})
+  f.service.displayed('A',local.id,local.revision,'desktop')
+  const both={...waiting,display:'visible',displayedOn:['desktop','web']}
+  assert.deepEqual(f.service.decision('A',local.id,true),both)
   const retry=await f.service.preview('A',[scope('A','local')],{minutes:5,uses:2,shared:false,reason:'synthetic'},guard,'turn1')
-  assert.deepEqual(retry,{...waiting,display:'visible',covered:[]})
+  assert.deepEqual(retry,{...both,covered:[]})
+  assert.equal(f.get().length,0)
   f.mono+=10*60_000
   assert.throws(()=>f.service.displayed('A',local.id,local.revision))
-  assert.equal(f.service.decision('A',local.id,true).status,'expired')
+  const expired=f.service.decision('A',local.id,true)
+  assert.equal(expired.status,'expired');assert.equal(expired.display,'visible');assert.deepEqual(expired.displayedOn,both.displayedOn)
   assert.equal(f.runs,0)
 })
 

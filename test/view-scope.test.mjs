@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { Readable } from 'node:stream'
 import test from 'node:test'
+import path from 'node:path'
 import { makeCenter } from '../lib/center.mjs'
 import { makeStore } from '../lib/store.mjs'
 import { makeEndpoint, route } from '../lib/web.mjs'
@@ -161,6 +162,28 @@ test('a tab ticket can decide only complete proposals visible in its session and
   assert.equal((await request('current',accept(current.token,own))).receipt.status,'accepted')
   assert.equal((await request('tasks',accept(tasks.token,task))).receipt.status,'accepted')
   assert(!JSON.stringify((await view('current')).recent).includes(cross.id))
+})
+
+test('manual text batch forwards multi-target scope and rejects ambiguous or non-text batches', async t => {
+  const request=fixture(t)
+  const {token}= (await request('all')).view
+  const first=path.resolve('first-synthetic.txt'),second=path.resolve('second-synthetic.txt')
+  const single=propose(token,['A','B'],first)
+  const {target,...rest}=single
+  const batch={...rest,targets:[first,second]}
+  for(const invalid of [{...batch,target},{...batch,action:'program'},{...batch,targets:[]},{...batch,targets:['relative.txt']},
+    {...batch,targets:[first,first]},{...batch,targets:Array.from({length:7},(_,index)=>path.resolve(`synthetic-${index}.txt`))}]) {
+    const response=await request('all',invalid)
+    assert.equal(response.status,400)
+    assert.equal(response.uncertain,false)
+    // Requests reaching the center consume the view ticket even when validation rejects.
+    batch.token=(await request('all')).view.token
+  }
+  const result=await request('all',batch)
+  assert.equal(result.receipt.status,'pending')
+  assert.deepEqual(result.view.proposals[0].rows.map(({subject,target})=>[subject,target]),[
+    ['A',first],['A',second],['B',first],['B',second],
+  ])
 })
 
 test('missing or mismatched mutation receipts produce an uncertain error instead of a new view', async () => {
