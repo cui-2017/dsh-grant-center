@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1056" height="594" viewBox="0 0 1056 594" xml:lang="zh-CN" role="img" aria-labelledby="title desc">
+  <title id="title">从申请到授权 · 示意 · 虚构数据</title>
+  <desc id="desc">申请读取 notes.md 和 plan.txt，理由是核对发布清单。接受后登记一个批次，有效期 15 分钟，每项可用 1 次。展开可见两个文件的授权均有效，各剩 1 次。此时尚未读取文件。</desc>
+  <rect x="1" y="1" width="1054" height="592" rx="27" fill="#F4F6FC" stroke="#C7CFE3" stroke-width="2"/>
+  <g font-family="'Segoe UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans CJK SC', sans-serif" fill="#19223B">
+    <rect x="40" y="46" width="66" height="66" rx="18" fill="#E5E9FC"/>
+    <g transform="translate(49 55) scale(1.3333)" fill="none" stroke="#4354B4" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="13.25" cy="13.75" r="7.2"/>
+      <path d="m18.5 18.8 10 10m-6.6-6.6 3.6-3.6m-.5 6.7 3.1-3.1"/>
+      <circle cx="12.2" cy="12.6" r="1.95" fill="#16806C" stroke="none"/>
+    </g>
+    <text x="127" y="96" font-size="47" font-weight="700">从申请到授权</text>
+    <rect x="818" y="58" width="198" height="42" rx="21" fill="#E5E9FC"/>
+    <text x="917" y="86" text-anchor="middle" font-size="20" font-weight="600" fill="#384895">示意 · 虚构数据</text>
+    <path d="M40 138h976" stroke="#C7CFE3" stroke-width="2"/>
+
+    <g fill="none" stroke="#4354B4" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M45 165h13l6 6v17H45zM58 165v6h6m-14 5h9m-9 6h9"/>
+      <path d="M552 171l11-6 11 6-11 6zm0 6 11 6 11-6m-22 6 11 6 11-6"/>
+    </g>
+    <g font-size="29" font-weight="700">
+      <text x="77" y="187">申请卡</text>
+      <text x="588" y="187">授权中心</text>
+    </g>
+
+    <rect x="40" y="207" width="440" height="289" rx="19" fill="#FFFFFF" stroke="#C7CFE3" stroke-width="2"/>
+    <text x="64" y="249" font-size="22" font-weight="600" fill="#43516D">申请说明</text>
+    <rect x="332" y="226" width="124" height="38" rx="9" fill="#E5E9FC"/>
+    <text x="394" y="252" text-anchor="middle" font-size="22" font-weight="600" fill="#384895">读取文本</text>
+    <text x="64" y="288" font-size="30" font-weight="600">核对发布清单</text>
+    <path d="M64 307h392m-392 50h392m-392 50h392" stroke="#DDE2EF"/>
+    <g fill="none" stroke="#53639B" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M65 321h10l6 6v16H65zm10 0v6h6m-12 6h8m-8 5h8"/>
+      <path d="M65 371h10l6 6v16H65zm10 0v6h6m-12 6h8m-8 5h8"/>
+    </g>
+    <g font-family="Consolas, 'SFMono-Regular', monospace" font-size="25">
+      <text x="100" y="341">notes.md</text>
+      <text x="100" y="391">plan.txt</text>
+    </g>
+    <rect x="64" y="428" width="392" height="44" rx="10" fill="#E5E9FC"/>
+    <text x="260" y="458" text-anchor="middle" font-size="24" font-weight="600" fill="#384895">15 分钟 · 每项 1 次</text>
+
+    <rect x="550" y="207" width="466" height="289" rx="19" fill="#FFFFFF"/>
+    <path d="M550 307v-81a19 19 0 0 1 19-19h428a19 19 0 0 1 19 19v81z" fill="#E5E9FC"/>
+    <rect x="550" y="207" width="466" height="289" rx="19" fill="none" stroke="#C7CFE3" stroke-width="2"/>
+    <text x="574" y="249" font-size="26" font-weight="700">批次摘要</text>
+    <text x="574" y="285" font-size="24" font-weight="600" fill="#384895">2 项可用 · 共可用 2 次</text>
+    <text x="574" y="344" font-size="22" font-weight="600" fill="#43516D">展开细节</text>
+    <rect x="574" y="358" width="418" height="50" rx="10" fill="#E6F4EF"/>
+    <rect x="574" y="422" width="418" height="50" rx="10" fill="#E6F4EF"/>
+    <g fill="#176452">
+      <circle cx="593" cy="383" r="4"/>
+      <circle cx="593" cy="447" r="4"/>
+    </g>
+    <g font-family="Consolas, 'SFMono-Regular', monospace" font-size="25" font-weight="700">
+      <text x="611" y="392">notes.md</text>
+      <text x="611" y="456">plan.txt</text>
+    </g>
+    <g font-size="23" text-anchor="end" fill="#176452">
+      <text x="975" y="391">有效 · 剩余 1 次</text>
+      <text x="975" y="455">有效 · 剩余 1 次</text>
+    </g>
+
+    <path d="M495 350h40m-10-10 10 10-10 10" fill="none" stroke="#4354B4" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="40" y="519" width="976" height="42" rx="12" fill="#E5E9FC"/>
+    <g fill="none" stroke="#4354B4" stroke-width="2" stroke-linecap="round">
+      <circle cx="64" cy="540" r="11"/>
+      <path d="M64 539v6m0-10h.01"/>
+    </g>
+    <text x="86" y="547" font-size="22" font-weight="600" fill="#384895">接受后登记授权，15 分钟从此时起算。读取文件需另行触发。</text>
+  </g>
+</svg>

@@ -234,15 +234,15 @@ test('request uses one same-origin relative JSON POST with the supplied tab and 
 test('all seven commands require a valid HTTP 400 refusal and never echo proxy error content', async () => {
   const body = { id: 'proposal', sessionId: 'session', tab: 'current', token: randomUUID() };
   const signal = new AbortController().signal;
-  const secret = 'synthetic-proxy-sensitive-value';
-  const refusalBody = { ok: false, error: secret, uncertain: false };
-  const view = { token: 'synthetic-token', revision: 1, active: 0, waiting: 0, grants: [], proposals: [], recent: [], sessions: [], tasks: [], programs: [] };
+  const proxyText = `Synthetic proxy error ${randomUUID()}`;
+  const refusalBody = { ok: false, error: proxyText, uncertain: false };
+  const view = { token: randomUUID(), revision: 1, active: 0, waiting: 0, grants: [], proposals: [], recent: [], sessions: [], tasks: [], programs: [] };
   for (const op of ['propose', 'accept', 'revise', 'dismiss', 'pause', 'resume', 'revoke']) {
     for (const [status, data] of [
       [502, refusalBody], [503, refusalBody], [504, refusalBody], [409, refusalBody], [403, refusalBody], [200, refusalBody],
       [400, { ...refusalBody, uncertain: true }], [400, { ...refusalBody, uncertain: undefined }],
       [400, { ...refusalBody, view }], [400, { ok: true, view }], [201, { ok: true, view }],
-      [200, { ok: true, view, error: secret }], [200, { ok: true, view, uncertain: 'false' }],
+      [200, { ok: true, view, error: proxyText }], [200, { ok: true, view, uncertain: 'false' }],
     ]) {
       let calls = 0;
       const result = await request(() => {
@@ -279,7 +279,7 @@ test('view diagnostics distinguish status, media type, malformed data, and conne
   const body = { op: 'view', sessionId: 'synthetic', tab: 'current' };
   const signal = new AbortController().signal;
   const privateText = 'synthetic-secret@example.invalid';
-  const view = { token: 'synthetic-token', revision: 1, active: 0, waiting: 0, grants: [], proposals: [], recent: [], sessions: [], tasks: [], programs: [] };
+  const view = { token: randomUUID(), revision: 1, active: 0, waiting: 0, grants: [], proposals: [], recent: [], sessions: [], tasks: [], programs: [] };
   for (const [status, key, code] of [
     [401, 'readLogin', 'GC-401'], [403, 'readSource', 'GC-403'], [404, 'readRoute', 'GC-ROUTE'], [405, 'readRoute', 'GC-ROUTE'],
     [502, 'readGateway', 'GC-GATEWAY'], [503, 'readGateway', 'GC-GATEWAY'], [504, 'readGateway', 'GC-GATEWAY'],
@@ -472,6 +472,7 @@ test('a narrowing draft survives tab closure and refresh errors and still blocks
   const scope = { scope: 'session', subject: owner, action: 'read' };
   const proposal = { id: 'proposal', revision: 1, subject: owner, minutes: 15, uses: 2, until: now + 60_000,
     rows: [{ ...scope, id: 'left' }, { ...scope, id: 'right' }] };
+  const token = randomUUID();
   const sent = [];
   let waiting = 1;
   let readError = false;
@@ -480,7 +481,7 @@ test('a narrowing draft survives tab closure and refresh errors and still blocks
       const body = JSON.parse(init.body);
       if (body.op !== 'view') sent.push(body);
       if (readError) return Response.json({ ok: false, error: 'Synthetic read failure' }, { status: 400 });
-      const view = { token: 'synthetic-token', revision: 6, active: 0, waiting, viewRef: '5d825aa1',
+      const view = { token, revision: 6, active: 0, waiting, viewRef: '5d825aa1',
         grants: [], proposals: [proposal], recent: [], sessions: [], tasks: [], programs: [] };
       return Response.json({ ok: true, view, ...(body.op === 'accept' ? { receipt: { status: 'accepted', detail: '已登记。' } } : {}) });
     } };
