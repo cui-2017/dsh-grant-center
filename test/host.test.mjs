@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { randomBytes } from 'node:crypto'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import { Readable } from 'node:stream'
@@ -10,6 +11,7 @@ import { makeSchedule, RESULT_PROMPT } from '../lib/schedule.mjs'
 import { makeCenter } from '../lib/center.mjs'
 import { makeStore } from '../lib/store.mjs'
 import { hostEvidenceProjection, registerHostEvidence, workspaceRoots } from '../lib/host.mjs'
+import { isDesktopHost } from '../lib/transport.mjs'
 
 const origin='http://127.0.0.1:39091'
 const fakeOwner=()=>({principal:{kind:'owner'},signal:new AbortController().signal,interactions:'answer'})
@@ -157,22 +159,29 @@ test('unknown host evidence is refused and service availability changes invalida
   f.services.hostEvidence.stateOf=()=>{throw new Error('unavailable projection')}
   assert.equal((await f.tool('grant_status',{},'B')).status,'unavailable')
 })
-test('official Cordis derived plugin registers host evidence and authenticates the owner',{
+test('official Cordis derived plugin registers host evidence and authenticates browser and Desktop requests',{
   skip:process.env.DSH_GRANT_TEST_OFFICIAL!=='1',timeout:5000,
 },async t=>{
   const fromInstall=createRequire(path.join(process.env.DSH_INSTALL_DIR,'package.json'))
   const load=name=>import(pathToFileURL(fromInstall.resolve(name)).href)
-  const [{Context},connectionPlugin,{default:SessionData},{default:SessionProjections},{Session},{z}]=await Promise.all([
+  const [cordis,connectionPlugin,{default:SessionData},{default:SessionProjections},{Session},{z},desktopAuthentication,{default:WebServer}]=await Promise.all([
     load('@deepseek-ai/cordis'),load('@deepseek-ai/dsh-client-connection'),load('@deepseek-ai/dsh-session-data-persisted'),
-    load('@deepseek-ai/dsh-session-projection'),load('@deepseek-ai/dsh-session-store'),load('zod'),
+    load('@deepseek-ai/dsh-session-projection'),load('@deepseek-ai/dsh-session-store'),load('zod'),load('@deepseek-ai/dsh-host-authentication-desktop'),
+    load('@deepseek-ai/dsh-host-webserver'),
   ])
-  const ctx=new Context(),f=fixture(t,{execPolicy:false,mountDirectly:false})
+  const ctx=new cordis.Context(),f=fixture(t,{execPolicy:false,mountDirectly:false})
   t.after(()=>ctx.fiber.dispose())
-  const official=new Set(['connection','connection:authentication','sessionData','sessionProjections'])
+  const official=new Set(['connection','connection:authentication','sessionData','sessionProjections','webServer'])
   for(const key of inject)if(!official.has(key))ctx.provide(key,f.ctx[key])
+  await ctx.plugin(WebServer,{host:'127.0.0.1',port:0,compression:'none'})
   await ctx.plugin(connectionPlugin)
   await ctx.plugin(SessionData)
   await ctx.plugin(SessionProjections)
+  const runtime={platform:'win32',versions:{electron:process.versions.electron},connected:true,send() {}}
+  assert.equal(isDesktopHost(ctx,desktopAuthentication,cordis,runtime),false)
+  const secret=randomBytes(32).toString('base64url')
+  await ctx.plugin(desktopAuthentication,{readSecret:()=>secret})
+  assert.equal(isDesktopHost(ctx,desktopAuthentication,cordis,{...runtime,connected:false}),false)
   const data=await ctx.sessionData.create('A',{cwd:process.cwd()})
   const agent=f.agents.get('A')
   agent.session=Session.fromData(data,{mode:'create'})
@@ -182,17 +191,58 @@ test('official Cordis derived plugin registers host evidence and authenticates t
     try {
       const hostEvidence=await registerHostEvidence(scoped,z)
       assert.deepEqual(hostEvidence.stateOf(agent.session),{revision:0,selectedRemote:false,localOnly:true,unknown:false})
-      scoped.effect(()=>mount(scoped,{...f.services,hostEvidence}));mounted.resolve()
+      scoped.effect(()=>mount(scoped,{...f.services,hostEvidence,isNativeDesktop:ctx=>isDesktopHost(ctx,desktopAuthentication,cordis,runtime)}));mounted.resolve(scoped)
     }catch(error){mounted.reject(error);throw error}
   }})
-  await mounted.promise
-  const req={method:'POST',url:'/api/session/prompt',headers:normalHeaders}
+  const scoped=await mounted.promise
+  assert.equal(isDesktopHost(scoped,desktopAuthentication,cordis,runtime),true)
+  const base=ctx.webServer.getOrigin()
+  const browser={'origin':base,'sec-fetch-site':'same-origin','authorization':'Bearer browser-fixture'}
+  const desktop={cookie:`dsh-desktop-session=${secret}`}
   const owner=ctx.connection.createPeer({principal:{kind:'owner'},interactions:'answer'})
-  ctx['connection:authentication'].register({authenticate:request=>request===req?owner:undefined})
-  const message={id:'official-demo',role:'user',content:[textBlock('Read a synthetic report')],source:{kind:'user',rpcId:'official-rpc'}}
-  await ctx.waterfall('connection/request',req,{},async()=>ctx.emit('agent/inbox/inserted',{agent,message}))
-  ctx.emit('agent/inbox/claimed',{agent,message,turn:1})
+  ctx['connection:authentication'].register({authenticate:request=>request.headers.authorization===browser.authorization?owner:undefined})
+  let requestCount=0, message
+  ctx.connection.fetch.register({path:'/api/session/prompt',methods:['POST'],requestBody:'buffered',async fetch(){
+    requestCount++
+    ctx.emit('agent/inbox/inserted',{agent,message})
+    return new Response('{}',{headers:{'content-type':'application/json'}})
+  }})
+  const send=(route,headers,body={})=>fetch(`${base}${route}`,{
+    method:'POST',headers:{...headers,'content-type':'application/json','x-grant-center':'1'},body:JSON.stringify(body),
+  })
+  async function prompt(req) {
+    f.turn++
+    message={id:`official-demo-${f.turn}`,role:'user',content:[textBlock('Read a synthetic report')],source:{kind:'user',rpcId:`official-rpc-${f.turn}`}}
+    const response=await send('/api/session/prompt',req)
+    assert.equal(response.status,200)
+    await response.text()
+    ctx.emit('agent/inbox/claimed',{agent,message,turn:f.turn})
+  }
+  await prompt(browser)
   assert.equal((await f.tool('grant_preflight',pre)).status,'pending')
+  await prompt(desktop)
+  assert.equal((await f.tool('grant_preflight',{...pre,requests:[{...reader,target:'desktop.txt'}]})).status,'pending')
+  await prompt({...desktop,origin:base})
+  await assert.rejects(f.tool('grant_preflight',pre),/无法核实本机本人/)
+  await prompt({...desktop,'x-forwarded-for':'192.0.2.2'})
+  await assert.rejects(f.tool('grant_preflight',pre),/无法核实本机本人/)
+  assert.equal(requestCount,4)
+
+  const view={op:'view',sessionId:'A',tab:'current'}
+  for(const headers of [browser,desktop]) {
+    const response=await send(route,headers,view)
+    assert.equal(response.status,200)
+    const result=await response.json()
+    assert.equal(result.ok,true)
+    assert.equal(result.view.proposals.length,2)
+  }
+  for(const headers of [{...desktop,origin:base},{...desktop,'sec-fetch-site':'same-origin'},
+    {...desktop,authorization:browser.authorization},{...desktop,forwarded:'for=192.0.2.2'},
+    {authorization:browser.authorization}]) {
+    const response=await send(route,headers,view)
+    assert.equal(response.status,400)
+    await response.text()
+  }
 })
 test('status works on a live turn created before loading, new proposals require a fresh owner message',async t=>{
   const f=fixture(t);await assert.rejects(f.tool('grant_preflight',pre));assert.equal((await f.request()).view.waiting,0)

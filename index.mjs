@@ -7,6 +7,7 @@ import { makeStore } from './lib/store.mjs'
 import { makeSchedule } from './lib/schedule.mjs'
 import { makeOperations } from './lib/operations.mjs'
 import { registerHostEvidence, makeSessions, makeOrigins, installTools, workspaceRoots } from './lib/host.mjs'
+import { isDesktopHost, makeDesktopAdmission } from './lib/transport.mjs'
 import { makeEndpoint, route } from './lib/web.mjs'
 import { check, digest } from './lib/values.mjs'
 
@@ -28,11 +29,19 @@ async function platformServices() {
   check(base===process.env.LOCALAPPDATA,'本机用户目录不匹配。')
   const dir=path.join(base,'DshGrantCenter')
   const profile=digest(process.env.DSH_PROFILE,process.env.DSH_PROFILE_DIR).slice(0,20)
-  return {z,resolveRecurringOccurrence,dir,file:path.join(dir,`receipts-${profile}.sqlite`)}
+  let isNativeDesktop=()=>false
+  try {
+    const nativeModules=['@deepseek-ai/dsh-host-authentication-desktop','@deepseek-ai/cordis'].map(name=>resolve.resolve(name))
+    if(nativeModules.every(entry=>entry.startsWith(root+path.sep))) {
+      const [desktopAuthentication,cordis]=await Promise.all(nativeModules.map(entry=>import(pathToFileURL(entry).href)))
+      isNativeDesktop=ctx=>isDesktopHost(ctx,desktopAuthentication,cordis)
+    }
+  }catch { /* Keep the original browser path if Desktop cannot be attested. */ }
+  return {z,resolveRecurringOccurrence,dir,file:path.join(dir,`receipts-${profile}.sqlite`),isNativeDesktop}
 }
 
 // Tests inject a synthetic authority and a private receipt store.
-export function mount(ctx,{dir,file,resolveRecurringOccurrence,operations,hostEvidence}) {
+export function mount(ctx,{dir,file,resolveRecurringOccurrence,operations,hostEvidence,isNativeDesktop=()=>false}) {
   const cleanup=[]
   let done=false
   function dispose(){
@@ -54,10 +63,11 @@ export function mount(ctx,{dir,file,resolveRecurringOccurrence,operations,hostEv
       onDue:center.onDue,onInvalidate:center.onInvalidate,checkSession:sessions.check,
       captureSession:sessions.binding,resolveRecurringOccurrence
     }))
-    const origins=makeOrigins(ctx)
+    const admitDesktop=makeDesktopAdmission(ctx,()=>isNativeDesktop(ctx))
+    const origins=makeOrigins(ctx,admitDesktop)
     cleanup.push(origins.dispose)
     cleanup.push(installTools(ctx,center,sessions,origins))
-    const handler=makeEndpoint({origin:ctx.webServer.getOrigin(),center,sessions})
+    const handler=makeEndpoint({origin:ctx.webServer.getOrigin(),center,sessions,admitDesktop})
     cleanup.push(ctx.webServer.register({kind:'exact',path:route,auth:'required',handler}))
     const timer=setInterval(()=>{try{center.sweep()}catch{/* Clock rollback already stops grants. */}},15000)
     timer.unref?.();cleanup.push(()=>clearInterval(timer))

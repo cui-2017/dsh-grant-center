@@ -18,7 +18,10 @@ window.__ModuleLoader__.load({
       waiting: ['待审 {count}', '{count} pending'],
       loading: ['正在读取授权状态…', 'Loading grants…'],
       offline: ['连接中断，状态暂不可用。', 'Connection lost. Grants are temporarily unavailable.'],
-      unavailable: ['授权中心暂不可用。请在本机 DSH 桌面查看。', 'Grant center is unavailable. Check from the local DSH desktop app.'],
+      unavailable: ['未能读取授权状态。可刷新重试，或在本机 DSH 桌面查看。', 'Could not load grants. Refresh or check from the local DSH desktop app.'],
+      inconsistent: ['待审数量与当前范围内的申请不一致。请刷新核对。', 'The pending count does not match the requests in this scope. Refresh to check again.'],
+      refreshedAt: ['上次成功刷新 {time}', 'Last successful refresh {time}'],
+      viewRef: ['会话短码 {ref}', 'Session reference {ref}'],
       refresh: ['刷新状态', 'Refresh status'],
       refreshing: ['正在刷新…', 'Refreshing…'],
       unknown: ['结果不明。请先核对当前状态及近期回执。', 'Outcome unknown. Review the current state and recent receipts before proceeding.'],
@@ -178,6 +181,7 @@ window.__ModuleLoader__.load({
         if (data?.uncertain === true) return { uncertain: true };
         if (data?.ok === false && typeof data.error === 'string' && data.error) return { error: data.error };
         if (!response.ok || data?.ok !== true) return { uncertain: true };
+        if (body.op === 'displayed') return Object.keys(data).length === 1 ? { displayed: true } : { uncertain: true };
         const view = data.view;
         if (!view || typeof view.token !== 'string' || !view.token || !Number.isSafeInteger(view.revision)
           || !Number.isSafeInteger(view.active) || !Number.isSafeInteger(view.waiting)
@@ -203,7 +207,7 @@ window.__ModuleLoader__.load({
       return { id, scope, subject, label, action, target, effects };
     }
 
-    function scopedView(tab, sessionId, { grants, proposals, recent, sessions, tasks, programs, warning }) {
+    function scopedView(tab, sessionId, { grants, proposals, recent, sessions, tasks, programs, warning, waiting, viewRef }) {
       const scope = tab === 'tasks' ? 'task' : 'session';
       const hasId = item => typeof item?.id === 'string' && !!item.id;
       const inScope = row => hasId(row) && row.scope === scope && (tab !== 'current' || row.subject === sessionId);
@@ -212,14 +216,16 @@ window.__ModuleLoader__.load({
         && item.rows.length && item.rows.every(inScope));
       return {
         active: visibleGrants.filter(row => row.status === 'active').length, waiting: visibleProposals.length, warning,
+        consistent: waiting === visibleProposals.length,
+        viewRef: typeof viewRef === 'string' && /^[a-z0-9]{8}$/i.test(viewRef) ? viewRef : undefined,
         grants: visibleGrants
           .map(row => {
             const { revision, expires, remaining, shared, status, reason } = row;
             return { ...authorizationRow(row), revision, expires, remaining, shared, status, reason };
           }),
         proposals: visibleProposals.map(item => {
-          const { id, revision, reason, rows, minutes, uses, shared, until } = item;
-          return { id, revision, reason, rows: rows.map(authorizationRow), minutes, uses, shared, until };
+          const { id, revision, reason, rows, minutes, uses, shared, until, interactive } = item;
+          return { id, revision, reason, rows: rows.map(authorizationRow), minutes, uses, shared, until, interactive: interactive === true };
         }),
         recent: recent.filter(item => hasId(item) && item.scope === scope && (tab !== 'current' || item.current === true))
           .map(({ id, time, label, kind, status, detail }) => ({ id, time, label, kind, status, detail })),
@@ -234,14 +240,66 @@ window.__ModuleLoader__.load({
       return notice?.origin === origin && notice.tab === tab ? notice : null;
     }
 
-    const emptyTab = Object.freeze({ view: null, phase: 'loading', detail: '' });
+    function hasArea(rect) {
+      return rect.width > 0 && rect.height > 0;
+    }
 
-    function controller(sessionId, doc, previousNotice, rememberUnknown) {
+    function visibleIntersection(entry) {
+      return entry.isIntersecting && hasArea(entry.boundingClientRect) && hasArea(entry.intersectionRect);
+    }
+
+    function displayPayload(sessionId, token, proposal, now) {
+      if (!token || proposal?.interactive !== true || !Number.isSafeInteger(proposal.revision) || !(proposal.until > now)) return null;
+      return { op: 'displayed', sessionId, tab: 'current', token, id: proposal.id, revision: proposal.revision };
+    }
+
+    function recordDisplayAttempt(attempts, sessionId, proposal, now) {
+      for (const [key, until] of attempts) if (until <= now) attempts.delete(key);
+      const key = JSON.stringify([sessionId, proposal.id, proposal.revision]);
+      if (attempts.has(key)) return false;
+      attempts.set(key, proposal.until);
+      return true;
+    }
+
+    function observeDisplayed(node, report) {
+      const doc = node.ownerDocument;
+      const win = doc.defaultView;
+      if (!win?.IntersectionObserver) return undefined;
+      let observer;
+      function observe() {
+        observer?.disconnect();
+        observer = undefined;
+        if (doc.visibilityState !== 'visible' || win.navigator.onLine === false) return;
+        const next = new win.IntersectionObserver(entries => {
+          if (observer !== next || !node.isConnected || doc.visibilityState !== 'visible' || win.navigator.onLine === false) return;
+          if (node.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true }) === false) return;
+          const entry = entries.at(-1);
+          if (entry && visibleIntersection(entry)) void report();
+        }, { threshold: [0, Number.EPSILON] });
+        observer = next;
+        observer.observe(node);
+      }
+      doc.addEventListener('visibilitychange', observe);
+      win.addEventListener('online', observe);
+      observe();
+      return () => {
+        observer?.disconnect();
+        observer = undefined;
+        doc.removeEventListener('visibilitychange', observe);
+        win.removeEventListener('online', observe);
+      };
+    }
+
+    const emptyTab = Object.freeze({ view: null, phase: 'loading', detail: '', refreshedAt: 0, viewRef: undefined });
+
+    function controller(sessionId, doc, previousNotice, rememberUnknown, displayAttempts = new Map()) {
       const win = doc.defaultView;
       const listeners = new Set();
       const seats = new Set();
       const watched = new Map();
       const reads = new Map();
+      const pendingRefresh = new Set();
+      const reports = new Set();
       const tokens = new Map();
       const recovered = previousNotice ? { ...previousNotice, origin: previousNotice.tab === 'current' ? 'dock' : 'panel' } : null;
       let state = { views: {}, drafts: new Map(), busy: false, header: false, notice: recovered };
@@ -260,8 +318,19 @@ window.__ModuleLoader__.load({
       }
 
       function applyView(tab, { token, ...view }) {
+        const scoped = scopedView(tab, sessionId, view);
+        if (!scoped.consistent) {
+          readFailed(tab, 'inconsistent', '', scoped.viewRef);
+          return;
+        }
         tokens.set(tab, token);
-        show(tab, { view: scopedView(tab, sessionId, view), phase: 'ready', detail: '' });
+        show(tab, { view: scoped, phase: 'ready', detail: '', refreshedAt: Date.now(), viewRef: scoped.viewRef });
+      }
+
+      function readFailed(tab, phase, detail = '', viewRef) {
+        const previous = state.views[tab] ?? emptyTab;
+        tokens.delete(tab);
+        show(tab, { ...previous, view: null, phase, detail, viewRef: viewRef ?? previous.viewRef });
       }
 
       function saveDraft(proposal, changes) {
@@ -275,10 +344,6 @@ window.__ModuleLoader__.load({
 
       function clearDockSuccess() {
         if (noticeFor(state.notice, 'dock', 'current')?.kind === 'success') publish({ notice: null });
-      }
-
-      function visible() {
-        return !doc.hidden && [...seats].some(seat => seat.visible);
       }
 
       function begin() {
@@ -297,10 +362,13 @@ window.__ModuleLoader__.load({
       }
 
       async function refresh(tab) {
-        if (disposed || mutation || reads.has(tab) || doc.hidden) return;
+        if (disposed || doc.hidden || reads.has(tab)) return;
         if (win.navigator.onLine === false) {
-          tokens.delete(tab);
-          show(tab, { ...emptyTab, phase: 'offline' });
+          if (state.views[tab]?.phase !== 'offline') readFailed(tab, 'offline');
+          return;
+        }
+        if (mutation) {
+          pendingRefresh.add(tab);
           return;
         }
         const read = begin();
@@ -309,41 +377,49 @@ window.__ModuleLoader__.load({
         read.finish();
         if (reads.get(tab) !== read || disposed) return;
         reads.delete(tab);
-        if (result.view) {
-          applyView(tab, result.view);
-        } else {
-          tokens.delete(tab);
-          show(tab, { ...emptyTab, phase: 'unavailable', detail: result.error ?? '' });
-        }
+        if (result.view) applyView(tab, result.view);
+        else readFailed(tab, 'unavailable', result.error);
       }
 
-      function poll() {
-        if (!visible() || disposed) return;
+      function refreshOpenTabs() {
         void refresh('current');
-        for (const tab of watched.keys()) void refresh(tab);
+        for (const tab of watched.keys()) if (tab !== 'current') void refresh(tab);
       }
 
       function syncVisibility() {
-        if (visible() && !disposed) {
-          if (timer === undefined) {
-            timer = win.setInterval(poll, pollMs);
-            poll();
-          }
+        if (!disposed && !doc.hidden && (watched.size > 0 || [...seats].some(seat => seat.visible))) {
+          if (timer === undefined) timer = win.setInterval(refreshOpenTabs, pollMs);
           return;
         }
         if (timer !== undefined) win.clearInterval(timer);
         timer = undefined;
-        clearReads();
       }
 
-      function connectionChanged() {
+      function windowRestored() {
+        if (seats.size || watched.size) refreshOpenTabs();
+      }
+
+      function visibilityChanged() {
+        syncVisibility();
+        if (!doc.hidden) {
+          windowRestored();
+          return;
+        }
         clearReads();
         tokens.clear();
-        publish({ views: {} });
-        poll();
+        const views = Object.fromEntries(Object.entries(state.views).map(([tab, snapshot]) => [tab,
+          snapshot.view ? { ...snapshot, phase: 'refreshing' } : snapshot]));
+        publish({ views });
+      }
+
+      function disconnected() {
+        clearReads();
+        tokens.clear();
+        for (const tab of new Set(['current', ...watched.keys(), ...Object.keys(state.views)])) readFailed(tab, 'offline');
       }
 
       function attach(node, kind) {
+        const firstSeat = seats.size === 0;
         const seat = { kind, visible: !win.IntersectionObserver };
         seats.add(seat);
         function syncHeader() {
@@ -352,13 +428,14 @@ window.__ModuleLoader__.load({
         }
         const observer = win.IntersectionObserver && new win.IntersectionObserver(entries => {
           if (!seats.has(seat)) return;
-          seat.visible = entries.some(entry => entry.isIntersecting && (kind !== 'header' || entry.boundingClientRect.height > 0));
+          seat.visible = entries.some(visibleIntersection);
           syncHeader();
           syncVisibility();
         });
         observer?.observe(node);
         syncHeader();
         syncVisibility();
+        if (firstSeat) void refresh('current');
         return () => {
           observer?.disconnect();
           seats.delete(seat);
@@ -368,8 +445,8 @@ window.__ModuleLoader__.load({
       }
 
       function watch(tab) {
-        if (tab === 'current') return undefined;
         watched.set(tab, (watched.get(tab) ?? 0) + 1);
+        syncVisibility();
         void refresh(tab);
         return () => {
           const count = watched.get(tab) ?? 1;
@@ -378,17 +455,36 @@ window.__ModuleLoader__.load({
             return;
           }
           watched.delete(tab);
+          syncVisibility();
+          if (tab === 'current') return;
+          pendingRefresh.delete(tab);
           reads.get(tab)?.stop();
           reads.delete(tab);
           tokens.delete(tab);
-          const views = { ...state.views };
-          delete views[tab];
-          publish({ views });
+          const { refreshedAt, viewRef } = state.views[tab] ?? emptyTab;
+          show(tab, { ...emptyTab, refreshedAt, viewRef });
         };
       }
 
+      async function reportDisplayed(id, revision) {
+        if (disposed || mutation || doc.visibilityState !== 'visible' || win.navigator.onLine === false) return false;
+        const snapshot = state.views.current;
+        if (snapshot?.phase !== 'ready') return false;
+        const proposal = snapshot.view.proposals.find(item => item.id === id && item.revision === revision);
+        const now = Date.now();
+        const payload = displayPayload(sessionId, tokens.get('current'), proposal, now);
+        if (!payload || !recordDisplayAttempt(displayAttempts, sessionId, proposal, now)) return false;
+        const report = begin();
+        reports.add(report);
+        const result = await request(win.fetch.bind(win), payload, report.signal);
+        report.finish();
+        reports.delete(report);
+        return result.displayed === true;
+      }
+
       async function mutate(event, tab, origin, payload) {
-        if (disposed || mutation || doc.hidden || event.type !== 'click' || event.nativeEvent?.isTrusted !== true) return false;
+        if (disposed || mutation || doc.hidden || win.navigator.onLine === false
+          || event.type !== 'click' || event.nativeEvent?.isTrusted !== true) return false;
         const snapshot = state.views[tab];
         const view = snapshot?.view;
         const token = tokens.get(tab);
@@ -428,18 +524,21 @@ window.__ModuleLoader__.load({
         const views = Object.fromEntries(Object.entries(state.views).map(([key, value]) => [key,
           value.view ? { ...value, phase: 'refreshing' } : value]));
         publish({ busy: false, views, notice });
-        if (result.view && (tab === 'current' || watched.has(tab))) applyView(tab, result.view);
+        if (result.view && !doc.hidden && win.navigator.onLine !== false && (tab === 'current' || watched.has(tab))) applyView(tab, result.view);
         if ((!result.view || notice.kind === 'unknown') && (tab === 'current' || watched.has(tab))) void refresh(tab);
         if (tab !== 'current') void refresh('current');
-        for (const other of watched.keys()) if (other !== tab) void refresh(other);
+        for (const other of watched.keys()) if (other !== tab && other !== 'current') void refresh(other);
+        for (const pending of pendingRefresh) void refresh(pending);
+        pendingRefresh.clear();
         return succeeded;
       }
 
-      doc.addEventListener('visibilitychange', syncVisibility);
-      win.addEventListener('online', connectionChanged);
-      win.addEventListener('offline', connectionChanged);
+      doc.addEventListener('visibilitychange', visibilityChanged);
+      win.addEventListener('focus', windowRestored);
+      win.addEventListener('online', windowRestored);
+      win.addEventListener('offline', disconnected);
       return {
-        attach, watch, refresh, mutate, saveDraft, clearDockSuccess,
+        attach, watch, refresh, mutate, reportDisplayed, saveDraft, clearDockSuccess,
         getSnapshot: () => state,
         subscribe(listener) {
           listeners.add(listener);
@@ -448,14 +547,18 @@ window.__ModuleLoader__.load({
         dispose() {
           disposed = true;
           syncVisibility();
+          clearReads();
+          for (const report of reports) report.stop();
+          reports.clear();
           if (mutation) {
             rememberUnknown(mutation.unknown);
             mutation.operation.stop();
           }
           tokens.clear();
-          doc.removeEventListener('visibilitychange', syncVisibility);
-          win.removeEventListener('online', connectionChanged);
-          win.removeEventListener('offline', connectionChanged);
+          doc.removeEventListener('visibilitychange', visibilityChanged);
+          win.removeEventListener('focus', windowRestored);
+          win.removeEventListener('online', windowRestored);
+          win.removeEventListener('offline', disconnected);
           listeners.clear();
         },
       };
@@ -483,8 +586,8 @@ window.__ModuleLoader__.load({
       return textField(label, h('input', { type: 'number', min: 1, max, step: 1, value, onChange: e => set(e.target.value) }));
     }
 
-    const date = (time, locale) => Number.isFinite(time) && time > 0
-      ? new Date(time).toLocaleString(locale, { dateStyle: 'medium', timeStyle: 'short' }) : '—';
+    const date = (time, locale, timeStyle = 'short') => Number.isFinite(time) && time > 0
+      ? new Date(time).toLocaleString(locale, { dateStyle: 'medium', timeStyle }) : '—';
 
     function Notice({ state, origin, tab, t, clearSuccess }) {
       const notice = noticeFor(state.notice, origin, tab);
@@ -506,19 +609,27 @@ window.__ModuleLoader__.load({
         h('p', { className: 'dgc-detail' }, h('small', { className: 'dgc-muted' }, t('effects')), h('br'), item.effects));
     }
 
-    function ApprovalCard({ proposal, draft, update, t, locale, send, disabled, heading = 'h3' }) {
+    function ApprovalCard({ proposal, draft, update, t, locale, send, disabled, reportDisplayed, heading = 'h3' }) {
       const { editing, selected, minutes, uses, feedback } = draft ?? approvalDraft(proposal);
+      const { id, revision } = proposal;
       const headingId = useId();
+      const card = useRef(null);
       const firstScope = useRef(null);
       const modifyButton = useRef(null);
       const enterFocus = useRef(false);
       const restoreFocus = useRef(false);
       const expired = proposal.until <= Date.now();
       const payload = acceptPayload(proposal, selected, minutes, uses);
-      const base = { id: proposal.id, revision: proposal.revision };
+      const base = { id, revision };
       const chosen = proposal.rows.filter(row => selected.includes(row.id));
       const readOnly = disabled || expired;
       const feedbackText = reviewText(feedback, maxReviewText);
+
+      useEffect(() => {
+        if (card.current && reportDisplayed && !readOnly) {
+          return observeDisplayed(card.current, () => reportDisplayed(id, revision));
+        }
+      }, [id, revision, reportDisplayed, readOnly]);
 
       function edit() {
         enterFocus.current = true;
@@ -536,7 +647,7 @@ window.__ModuleLoader__.load({
         }
       }, [editing]);
 
-      return h('article', { className: 'dgc-item', 'aria-labelledby': headingId },
+      return h('article', { ref: card, className: 'dgc-item', 'aria-labelledby': headingId },
         h('div', { className: 'dgc-row dgc-between' },
           h(heading, { id: headingId }, t('proposal')),
           h('span', { className: 'dgc-muted' }, expired ? t('expiredRequest') : t('requestUntil', { time: date(proposal.until, locale) }))),
@@ -661,33 +772,35 @@ window.__ModuleLoader__.load({
         }, { className: 'dgc-primary', disabled: disabled || !eligible }), button(t('back'), close)));
     }
 
-    function ProposalList({ proposals, drafts, saveDraft, t, locale, send, disabled, heading }) {
+    function ProposalList({ proposals, drafts, saveDraft, t, locale, send, disabled, reportDisplayed, heading }) {
       return proposals.map(proposal => h(ApprovalCard, {
         key: proposalKey(proposal), proposal, draft: drafts.get(proposalKey(proposal)),
         update: changes => saveDraft(proposal, changes), t, locale, send, disabled, heading,
+        reportDisplayed: proposal.interactive === true ? reportDisplayed : undefined,
       }));
     }
 
     function Drawer({ id, sessionId, close, source, state, t, locale }) {
       const [tab, setTab] = useState('current');
       const [manual, setManual] = useState(false);
-      const closeButton = useRef(null);
       const heading = useId();
       const snapshot = state.views[tab] ?? emptyTab;
       const view = snapshot.view;
       const disabled = state.busy || snapshot.phase !== 'ready';
       const send = (e, body) => source.mutate(e, tab, 'panel', body);
       useEffect(() => source.watch(tab), [source, tab]);
-      useEffect(() => { closeButton.current?.focus({ preventScroll: true }); }, []);
 
       return h('aside', { id, className: 'dgc-root dgc-panel', 'aria-labelledby': heading },
         h('div', { className: 'dgc-panel-head' },
           h('div', { className: 'dgc-row dgc-between' }, h('h2', { id: heading }, t('title')),
-            button(t('close'), close, { ref: closeButton })),
+            button(t('close'), close)),
           h('nav', { className: 'dgc-row', 'aria-label': t('scope') }, tabs.map(value => button(t(value), () => {
             setTab(value);
             setManual(false);
           }, { key: value, 'aria-pressed': value === tab, disabled: state.busy }))),
+          (snapshot.refreshedAt > 0 || snapshot.viewRef) && h('div', { className: 'dgc-row dgc-muted' },
+            snapshot.refreshedAt > 0 && h('span', null, t('refreshedAt', { time: date(snapshot.refreshedAt, locale, 'medium') })),
+            snapshot.viewRef && h('span', null, t('viewRef', { ref: snapshot.viewRef }))),
           h(Notice, { state, origin: 'panel', tab, t })),
         h('div', { className: 'dgc-panel-body' },
           view ? h(React.Fragment, null,
@@ -696,7 +809,8 @@ window.__ModuleLoader__.load({
             manual ? h(ManualRequest, { key: tab, tab, view, t, sessionId, send, close: () => setManual(false), disabled })
               : h('div', null, button(t('newRequest'), () => setManual(true), { className: 'dgc-primary', disabled })),
             view.proposals.length > 0 && h('section', { className: 'dgc-column' }, h('h3', null, t('proposals')),
-              h(ProposalList, { proposals: view.proposals, drafts: state.drafts, saveDraft: source.saveDraft, t, locale, send, disabled, heading: 'h4' })),
+              h(ProposalList, { proposals: view.proposals, drafts: state.drafts, saveDraft: source.saveDraft, t, locale, send, disabled,
+                reportDisplayed: tab === 'current' ? source.reportDisplayed : undefined, heading: 'h4' })),
             h('section', { className: 'dgc-column' }, h('h3', null, t('grants')),
               view.grants.length ? h('ul', { className: 'dgc-column' }, view.grants.map(grant => h(GrantItem, {
                 key: JSON.stringify([grant.id, grant.revision]), grant, t, locale, send, disabled,
@@ -708,7 +822,7 @@ window.__ModuleLoader__.load({
                     : Object.hasOwn(receiptStatus, receipt.status) ? receiptStatus[receipt.status] : 'statusRecorded'), ' · ', date(receipt.time, locale)),
                 receipt.detail && h('p', { className: 'dgc-detail' }, receipt.detail)))) : h('p', { className: 'dgc-muted' }, t('noRecent'))))
             : h('div', { className: 'dgc-column' },
-              h('p', { role: 'status', className: 'dgc-detail' }, snapshot.detail || t(snapshot.phase)),
+              h('p', { role: 'status', className: 'dgc-detail' }, t(snapshot.phase), snapshot.detail && ` ${snapshot.detail}`),
               snapshot.phase !== 'loading' && h('div', null, button(t('refresh'), () => void source.refresh(tab))))));
     }
 
@@ -745,10 +859,13 @@ window.__ModuleLoader__.load({
             className: 'dgc-trigger', ref: trigger, 'aria-expanded': open, 'aria-controls': open ? id : undefined,
             title: !view && snapshot.phase !== 'loading' ? t(snapshot.phase) : undefined,
           })),
-        !header && h(React.Fragment, null, h(Notice, { state, origin: 'dock', tab: 'current', t, clearSuccess: source.clearDockSuccess }), view?.proposals.length > 0 && h('section', {
-          className: 'dgc-stack', 'aria-label': t('proposals'),
-        }, h(ProposalList, { proposals: view.proposals, drafts: state.drafts, saveDraft: source.saveDraft, t, locale,
-          disabled: state.busy || snapshot.phase !== 'ready', send: (e, body) => source.mutate(e, 'current', 'dock', body) }))),
+        !header && h(React.Fragment, null, h(Notice, { state, origin: 'dock', tab: 'current', t, clearSuccess: source.clearDockSuccess }),
+          ['unavailable', 'inconsistent'].includes(snapshot.phase) && h('p', { role: 'status', className: 'dgc-muted' }, t(snapshot.phase)),
+          view?.proposals.length > 0 && h('section', {
+            className: 'dgc-stack', 'aria-label': t('proposals'),
+          }, h(ProposalList, { proposals: view.proposals, drafts: state.drafts, saveDraft: source.saveDraft, t, locale,
+            reportDisplayed: source.reportDisplayed,
+            disabled: state.busy || snapshot.phase !== 'ready', send: (e, body) => source.mutate(e, 'current', 'dock', body) }))),
         open && h(Portal, { onKeyDownCapture: escape }, h(Drawer, { id, sessionId, close, source, state, t, locale })));
     }
 
@@ -770,12 +887,14 @@ window.__ModuleLoader__.load({
 
         const sessions = new Map();
         const unknown = new Map();
+        const displayAttempts = new Map();
         let stopped = false;
         ctx.effect(() => () => {
           stopped = true;
           for (const entry of sessions.values()) entry.source.dispose();
           sessions.clear();
           unknown.clear();
+          displayAttempts.clear();
         });
 
         function SessionSeat({ sessionId, kind, Portal }) {
@@ -793,7 +912,7 @@ window.__ModuleLoader__.load({
                 if (notice) unknown.set(sessionId, notice);
                 if (unknown.size > 24) unknown.delete(unknown.keys().next().value);
               };
-              entry = { count: 0, source: controller(sessionId, doc, unknown.get(sessionId), remember) };
+              entry = { count: 0, source: controller(sessionId, doc, unknown.get(sessionId), remember, displayAttempts) };
               sessions.set(sessionId, entry);
             }
             entry.count += 1;

@@ -10,9 +10,10 @@ const end = source.indexOf('    function button', start);
 assert.ok(start >= 0 && end > start);
 // Load the input, response, and state functions without mounting React or DSH.
 const { bounded, reviewText, isAbsoluteFile, acceptPayload, approvalDraft, matchesDraft, proposalKey, controller,
-  request, commandNotice, scopedView, noticeFor } = runInNewContext(
-  `${source.slice(start, end)}\n({ bounded, reviewText, isAbsoluteFile, acceptPayload, approvalDraft, matchesDraft, proposalKey, controller, request, commandNotice, scopedView, noticeFor });`,
-  { AbortController, timeoutMs: 10_000 },
+  request, commandNotice, scopedView, noticeFor, visibleIntersection, displayPayload, recordDisplayAttempt } = runInNewContext(
+  `${source.slice(start, end)}\n({ bounded, reviewText, isAbsoluteFile, acceptPayload, approvalDraft, matchesDraft, proposalKey,
+    controller, request, commandNotice, scopedView, noticeFor, visibleIntersection, displayPayload, recordDisplayAttempt });`,
+  { AbortController, timeoutMs: 10_000, pollMs: 12_000 },
 );
 
 test('the lazy factory targets only the two additive conversation slots', () => {
@@ -102,6 +103,69 @@ test('request distinguishes explicit refusal and unknown outcomes without replay
   assert.deepEqual(structuredClone(otherContent), { uncertain: true });
 });
 
+test('display acknowledgement uses the current ticket and accepts only a successful bare acknowledgement', async () => {
+  const proposal = { id: 'proposal', revision: 4, interactive: true, until: 9000 };
+  const ticket = randomUUID();
+  const body = displayPayload('session', ticket, proposal, 8000);
+  assert.deepEqual(structuredClone(body), {
+    op: 'displayed', sessionId: 'session', tab: 'current', token: ticket, id: 'proposal', revision: 4,
+  });
+  assert.equal(displayPayload('session', ticket, { ...proposal, interactive: false }, 8000), null);
+  assert.equal(displayPayload('session', ticket, { ...proposal, interactive: 'true' }, 8000), null);
+  assert.equal(displayPayload('session', ticket, { ...proposal, revision: '4' }, 8000), null);
+  assert.equal(displayPayload('session', ticket, proposal, 9000), null);
+  assert.equal(displayPayload('session', undefined, proposal, 8000), null);
+  assert.equal(displayPayload('session', ticket, undefined, 8000), null);
+  const signal = new AbortController().signal;
+  const result = await request((url, init) => {
+    assert.equal(url, '/dsh-grant-center/v1');
+    assert.equal(init.credentials, 'same-origin');
+    assert.deepEqual(JSON.parse(init.body), structuredClone(body));
+    return Response.json({ ok: true });
+  }, body, signal);
+  assert.deepEqual(structuredClone(result), { displayed: true });
+  for (const response of [Response.json({ ok: true }, { status: 503 }), Response.json({ ok: true, view: {} }),
+    Response.json({ ok: false, error: 'Rejected' }), Response.json({ ok: 'true' })]) {
+    assert.equal((await request(() => response, body, signal)).displayed, undefined);
+  }
+});
+
+test('only positive card intersections qualify and receipt attempts are deduplicated by card version', () => {
+  const square = { width: 20, height: 20 };
+  const entry = { isIntersecting: true, boundingClientRect: square, intersectionRect: square };
+  assert.equal(visibleIntersection(entry), true);
+  assert.equal(visibleIntersection({ ...entry, isIntersecting: false }), false);
+  assert.equal(visibleIntersection({ ...entry, boundingClientRect: { ...square, width: 0 } }), false);
+  assert.equal(visibleIntersection({ ...entry, intersectionRect: { ...square, height: 0 } }), false);
+  const attempts = new Map();
+  const proposal = { id: 'card', revision: 1, until: 9000 };
+  assert.equal(recordDisplayAttempt(attempts, 'first', proposal, 8000), true);
+  assert.equal(recordDisplayAttempt(attempts, 'first', proposal, 8000), false);
+  assert.equal(recordDisplayAttempt(attempts, 'first', { ...proposal, revision: 2 }, 8000), true);
+  assert.equal(recordDisplayAttempt(attempts, 'second', proposal, 8000), true);
+  assert.equal(recordDisplayAttempt(attempts, 'first', { ...proposal, revision: 3, until: 10000 }, 9000), true);
+  assert.equal(attempts.size, 1);
+});
+
+test('refresh and display are driven by their own UI lifecycles', () => {
+  assert.match(source, /function watch\(tab\) \{[\s\S]*?void refresh\(tab\);/);
+  assert.match(source, /useEffect\(\(\) => source\.watch\(tab\), \[source, tab\]\);/);
+  assert.match(source, /if \(firstSeat\) void refresh\('current'\);/);
+  assert.match(source, /addEventListener\('focus', windowRestored\)/);
+  assert.match(source, /addEventListener\('online', windowRestored\)/);
+  assert.match(source, /if \(reads\.get\(tab\) !== read \|\| disposed\) return;/);
+  assert.match(source, /if \(!scoped\.consistent\) \{\s+readFailed\(tab, 'inconsistent'/);
+  assert.match(source, /show\(tab, \{ \.\.\.previous, view: null, phase, detail/);
+  assert.match(source, /visibleIntersection\(entry\)\) void report\(\)/);
+  assert.match(source, /doc\.visibilityState !== 'visible' \|\| win\.navigator\.onLine === false/);
+  assert.match(source, /reportDisplayed: proposal\.interactive === true \? reportDisplayed : undefined/);
+  assert.match(source, /reportDisplayed: tab === 'current' \? source\.reportDisplayed : undefined/);
+  assert.match(source, /reportDisplayed: source\.reportDisplayed,/);
+  assert.match(source, /displayPayload\(sessionId, tokens\.get\('current'\), proposal, now\)/);
+  assert.match(source, /if \(!payload \|\| !recordDisplayAttempt/);
+  assert.doesNotMatch(source, /closeButton.*focus|inputActions|\.sendMessage\(/);
+});
+
 test('owner action receipts require the shape and status for the specific command', async () => {
   const view = { token: randomUUID(), revision: 6, active: 1, waiting: 0, grants: [], proposals: [], recent: [], sessions: [], tasks: [], programs: [] };
   const body = { op: 'accept', id: 'proposal', revision: 4, sessionId: 'session', tab: 'current', token: randomUUID() };
@@ -148,8 +212,8 @@ test('current view and notices stay scoped while complete proposal metadata is p
   const other = { ...own, id: 'other-grant', subject: 'other' };
   const task = { ...own, id: 'task-grant', scope: 'task', subject: 'task', action: 'program' };
   const view = {
-    active: 20, waiting: 20, token: randomUUID(), grants: [null, own, other, task],
-    proposals: [null, { id: 'proposal', subject: 'current', rows: [own] }, { id: 'mixed', subject: 'current', rows: [own, other] },
+    active: 20, waiting: 20, viewRef: '5d825aa1', token: randomUUID(), grants: [null, own, other, task],
+    proposals: [null, { id: 'proposal', subject: 'current', rows: [own], interactive: true }, { id: 'mixed', subject: 'current', rows: [own, other] },
       { id: 'cross', subject: 'current', rows: [other] }, { id: 'other-proposal', subject: 'other', rows: [other] },
       { id: 'task-proposal', subject: 'current', rows: [task] }, { id: 'malformed', subject: 'current', rows: [null] }],
     recent: [{ id: 'other-receipt', scope: 'session', current: false, detail: 'excluded' },
@@ -164,6 +228,14 @@ test('current view and notices stay scoped while complete proposal metadata is p
   assert.deepEqual(Array.from(current.proposals, row => row.id), ['proposal']);
   assert.equal(current.active, 1);
   assert.equal(current.waiting, 1);
+  assert.equal(current.consistent, false);
+  assert.equal(current.viewRef, '5d825aa1');
+  assert.equal(current.proposals[0].interactive, true);
+  const consistent = scopedView('current', 'current', { ...view, waiting: 1, viewRef: undefined });
+  assert.equal(consistent.consistent, true);
+  assert.equal(consistent.viewRef, undefined);
+  assert.equal(scopedView('current', 'current', { ...view, waiting: 0 }).consistent, false);
+  assert.equal(scopedView('current', 'current', { ...view, waiting: 1, viewRef: 'unsafe code' }).viewRef, undefined);
   assert.deepEqual(Array.from(current.sessions, row => row.id), ['current']);
   assert.deepEqual(Array.from(current.programs, row => row.id), ['program']);
   assert.deepEqual(Array.from(current.proposals[0].rows, row => row.subject), ['current']);
@@ -172,6 +244,7 @@ test('current view and notices stay scoped while complete proposal metadata is p
   const automation = scopedView('tasks', 'current', view);
   assert.deepEqual(Array.from(automation.grants, row => row.id), ['task-grant']);
   assert.deepEqual(Array.from(automation.proposals, row => row.id), ['task-proposal']);
+  assert.equal(automation.proposals[0].interactive, false);
   assert.deepEqual(Array.from(automation.recent, row => row.id), ['task-receipt']);
   assert.equal(automation.tasks[0].id, 'task');
   assert.doesNotMatch(JSON.stringify(automation.tasks), /excluded/);
@@ -183,18 +256,21 @@ test('current view and notices stay scoped while complete proposal metadata is p
   assert.equal(noticeFor(notice, 'dock', 'tasks'), null);
 });
 
-test('narrowing survives a tab close and refresh and rejects stale approval from the other surface', async t => {
+test('a narrowing draft survives tab closure and refresh errors and still blocks stale approval', async t => {
   const now = Date.now();
   const owner = 'synthetic';
   const scope = { scope: 'session', subject: owner, action: 'read' };
   const proposal = { id: 'proposal', revision: 1, subject: owner, minutes: 15, uses: 2, until: now + 60_000,
     rows: [{ ...scope, id: 'left' }, { ...scope, id: 'right' }] };
   const sent = [];
-  const win = { setTimeout, clearTimeout, navigator: { onLine: true }, addEventListener() {}, removeEventListener() {},
+  let waiting = 1;
+  let readError = false;
+  const win = { setTimeout, clearTimeout, setInterval, clearInterval, navigator: { onLine: true }, addEventListener() {}, removeEventListener() {},
     async fetch(url, init) {
       const body = JSON.parse(init.body);
       if (body.op !== 'view') sent.push(body);
-      const view = { token: 'synthetic-token', revision: 6, active: 0, waiting: 1,
+      if (readError) return Response.json({ ok: false, error: 'Synthetic read failure' }, { status: 400 });
+      const view = { token: 'synthetic-token', revision: 6, active: 0, waiting, viewRef: '5d825aa1',
         grants: [], proposals: [proposal], recent: [], sessions: [], tasks: [], programs: [] };
       return Response.json({ ok: true, view, ...(body.op === 'accept' ? { receipt: { status: 'accepted', detail: '已登记。' } } : {}) });
     } };
@@ -207,16 +283,34 @@ test('narrowing survives a tab close and refresh and rejects stale approval from
   const close = source.watch('all');
   source.saveDraft(proposal, { selected: ['left'], minutes: '5', uses: '1', editing: true });
   close();
+  const event = { type: 'click', nativeEvent: { isTrusted: true } };
+  const narrowed = acceptPayload(proposal, ['left'], 5, 1);
+  const lastSuccess = source.getSnapshot().views.current.refreshedAt;
+  assert(lastSuccess >= now);
+  waiting = 2;
+  await source.refresh('current');
+  const inconsistent = source.getSnapshot().views.current;
+  assert.equal(inconsistent.phase, 'inconsistent');
+  assert.equal(inconsistent.view, null);
+  assert.equal(inconsistent.refreshedAt, lastSuccess);
+  assert.equal(inconsistent.viewRef, '5d825aa1');
+  assert.equal(await source.mutate(event, 'current', 'dock', narrowed), false);
+  assert.deepEqual(sent, []);
+  await new Promise(resolve => setImmediate(resolve));
+  waiting = 1;
+  readError = true;
+  await source.refresh('current');
+  assert.equal(source.getSnapshot().views.current.phase, 'unavailable');
+  assert.equal(source.getSnapshot().views.current.refreshedAt, lastSuccess);
+  readError = false;
   await source.refresh('current');
   assert.deepEqual(Array.from(source.getSnapshot().drafts.get(proposalKey(proposal)).selected), ['left']);
   assert.equal(other.getSnapshot().drafts.size, 0);
-  const event = { type: 'click', nativeEvent: { isTrusted: true } };
   const full = acceptPayload(proposal, ['left','right'], 15, 2);
   assert.equal(await source.mutate(event,'current','dock',full), false);
   assert.deepEqual(sent, []);
   // The rejection refresh is asynchronous. Await its JSON parse before using the new ticket.
   await new Promise(resolve => setImmediate(resolve));
-  const narrowed = acceptPayload(proposal, ['left'], 5, 1);
   assert.equal(await source.mutate(event,'current','dock',narrowed), true);
   assert.deepEqual(sent.map(({selected,minutes,uses})=>({selected,minutes,uses})), [{selected:['left'],minutes:5,uses:1}]);
   assert.notEqual(proposalKey(proposal), proposalKey({ ...proposal, revision: 2 }));

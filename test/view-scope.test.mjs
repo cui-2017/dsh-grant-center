@@ -12,23 +12,25 @@ const people = ['A', 'B'].map(id => ({ id, label: id, binding: `binding-${id}`, 
 const sessions = { find: id => people.find(person => person.id === id), list: () => people,
   binding: id => people.find(person => person.id === id)?.binding }
 
-function requester(center) {
-  const endpoint = makeEndpoint({ origin, center, sessions })
+function requester(center, options) {
+  const endpoint = makeEndpoint({ origin, center, sessions, ...options })
   const peer = { principal: { kind: 'owner' }, interactions: 'answer', signal: new AbortController().signal }
-  return async (tab, body = { op: 'view' }, sessionId = 'A') => {
+  return async (tab, body = { op: 'view' }, sessionId = 'A', requestOptions = {}) => {
     const req = Readable.from([JSON.stringify({ tab, sessionId, ...body })])
     req.headers = { origin, host: new URL(origin).host, 'sec-fetch-site': 'same-origin',
-      'x-grant-center': '1', 'content-type': 'application/json' }
-    req.method = 'POST'
-    req.url = route
+      'x-grant-center': '1', 'content-type': 'application/json', ...requestOptions.headers }
+    for (const name of requestOptions.omit ?? []) delete req.headers[name]
+    req.method = requestOptions.method ?? 'POST'
+    req.url = requestOptions.url ?? route
+    req.syntheticDesktop = requestOptions.desktop
     let result
     const res = { writeHead(status) { this.status = status }, end(raw) { result = JSON.parse(raw) } }
-    await endpoint(req, res, peer)
+    await endpoint(req, res, requestOptions.peer ?? peer)
     return { status: res.status, ...result }
   }
 }
 
-function fixture(t) {
+function fixture(t, options) {
   const center = makeCenter({ sessions, store: makeStore(':memory:'), ops: {
     programs: async () => [syntheticProgram],
     prepare: async request => ({ ...request, stamp: 'synthetic', lockKey: request.target, effects: 'Synthetic scope' }),
@@ -39,13 +41,90 @@ function fixture(t) {
     prepare: async id => ({ ...syntheticTask, id, stamp: 'synthetic-task' }), watch: async p => watched.add(p.id),
     isWatched: id => watched.has(id), unwatch: id => watched.delete(id), dispose() {} })
   t.after(center.dispose)
-  return requester(center)
+  return Object.assign(requester(center, options), { center })
 }
 
 const propose = (token, subjects, target, scope = 'session') => ({ op: 'propose', token, scope, subjects, target,
   action: scope === 'task' ? 'program' : 'read', reason: 'Synthetic view', minutes: 5, uses: 2, shared: false })
 const accept = (token, p, selected = p.rows.map(row => row.id)) => ({ op: 'accept', token,
   id: p.id, revision: p.revision, selected, minutes: 5, uses: 2 })
+const displayed = (token, { id, revision }) => ({ op: 'displayed', token, id, revision })
+
+test('desktop admission applies only if both original browser headers are absent', async t => {
+  const omit = ['origin', 'sec-fetch-site']
+  const owner = { principal: {kind:'owner'}, interactions: 'answer', signal: new AbortController().signal }
+  const request = fixture(t, { admitDesktop: (req, peer) => {
+    assert(!('origin' in req.headers) && !('sec-fetch-site' in req.headers))
+    assert.equal(peer, owner)
+    return req.syntheticDesktop
+  } })
+  const view = options => request('current', undefined, 'A', options)
+  const native = { omit, peer: owner, desktop: true }
+  const admitted = await view(native)
+  assert.equal(admitted.ok, true)
+  assert.equal((await view()).ok, true)
+  for (const options of [
+    { omit: ['origin'] }, { omit: ['sec-fetch-site'] }, { omit: [], headers: { origin: '' } },
+    { omit: ['sec-fetch-site'], headers: { origin: 'https://example.invalid' } },
+    { omit: ['origin'], headers: { 'sec-fetch-site': '' } },
+    { desktop: false }, { desktop: 'true' }, { desktop: Promise.resolve(true) },
+    { peer: { ...owner, interactions: 'none' } }, { peer: { ...owner, principal: { kind: 'guest' } } },
+    { headers: { host: 'example.invalid' } }, { headers: { 'x-grant-center': '' } },
+    { headers: { 'content-type': 'application/jsonp' } }, { method: 'GET' }, { url: route + '/other' },
+  ]) assert.equal((await view({ ...native, ...options })).status, 400)
+  assert.equal((await fixture(t)('current', undefined, 'A', native)).status, 400)
+  const proposed = await request('current',propose(admitted.view.token,['A'],'native.txt'),'A',native)
+  const card = proposed.view.proposals[0]
+  assert.equal(card.interactive,false)
+  assert.equal((await request('current',displayed(proposed.view.token,card),'A',native)).status,400)
+  const approved = await request('current',accept(proposed.view.token,card),'A',native)
+  assert.equal(approved.receipt.status,'accepted')
+})
+
+test('display confirmation needs the live current ticket and records no decision or grant', async t => {
+  let now = Date.now()
+  const request = fixture(t, { clock: () => now })
+  const { center } = request
+  const config = { reason: 'Synthetic proposal', minutes:5, uses:2, shared:false }
+  const row = { scope:'session', subject:'A', target:'plain.txt', action:'read' }
+  const before = await request('current')
+  const pending = await center.preview('A', [row], config, undefined, 'synthetic-turn')
+  const initial = await request('current')
+  const card = initial.view.proposals[0]
+  const body = displayed(initial.view.token, card)
+  assert.equal(card.interactive,true)
+  assert.equal(initial.view.viewRef,pending.viewRef)
+  assert.equal(pending.display,'unconfirmed')
+  assert.equal(center.decision('A',pending.id,true).display,'unconfirmed')
+  const all = (await request('all')).view
+  const switchedPeer = { principal:{kind:'owner'},interactions:'answer',signal:new AbortController().signal }
+  assert.equal((await request('current',body,'A',{headers:{origin:'https://example.invalid'}})).status,400)
+  assert.equal((await request('current',body,'A',{peer:switchedPeer})).status,400)
+  assert.equal((await request('current',body,'B')).status,400)
+  assert.equal((await request('all',displayed(all.token,card))).status,400)
+  assert.equal((await request('current',displayed(before.view.token,card))).status,400)
+  assert.equal((await request('current',{...body,revision:card.revision-1})).status,400)
+  assert.equal((await request('current',{...body,id:'fabricated-id'})).status,400)
+  assert.equal((await request('current',{...body,selected:card.rows.map(row=>row.id)})).status,400)
+  assert.equal(center.decision('A',pending.id,true).display,'unconfirmed')
+
+  const expired = (await request('current')).view.token
+  now += 120_000
+  assert.equal((await request('current',displayed(expired,card))).status,400)
+  const live = (await request('current')).view
+  for (let attempt=0; attempt<2; attempt++) {
+    assert.deepEqual(await request('current',displayed(live.token,card)),{status:200,ok:true})
+  }
+  const confirmed = (await request('current')).view
+  assert.equal(confirmed.revision,initial.view.revision)
+  assert.deepEqual(confirmed.grants,[])
+  assert.deepEqual(confirmed.recent,[])
+  assert.equal(center.decision('A',pending.id,true).display,'visible')
+  await assert.rejects(center.use('A',{id:card.id,operationId:'synthetic-0001'}))
+  assert.equal((await request('current',accept(live.token,card))).receipt.status,'accepted')
+  assert.equal(center.decision('A',pending.id,true).status,'accepted')
+  assert.equal((await request('current',displayed(confirmed.token,card))).status,400)
+})
 
 test('a tab ticket can decide only complete proposals visible in its session and scope', async t => {
   const request = fixture(t)

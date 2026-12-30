@@ -113,6 +113,34 @@ test('manual and model preflight cannot reuse an overlapping proposal across sou
   assert.deepEqual(f.service.forModel('A',{request:true}).proposals.map(x=>x.id),[interactive.id])
 })
 
+test('the presentation reference is scoped to the center and initiating session',async t=>{
+  const f=fixture(t), a=await f.service.view('A'), b=await f.service.view('B')
+  assert.match(a.viewRef,/^[0-9a-f]{8}$/)
+  assert.notEqual(a.viewRef,b.viewRef)
+  assert.notEqual(a.viewRef,(await fixture(t).service.view('A')).viewRef)
+  assert.equal((await f.service.view('A','tasks')).viewRef,a.viewRef)
+
+  const manual=await f.propose([scope('A','manual')])
+  const mixed=await f.propose([scope('A','mixed'),scope('B','mixed')],{},'turn1')
+  const local=await f.propose([scope('A','local')],{},'turn1')
+  assert.equal(manual.interactive,false)
+  assert.equal(local.interactive,true)
+  for (const item of [manual,mixed]) assert.throws(()=>f.service.displayed('A',item.id,item.revision))
+  f.registry.get('A').binding='changed'
+  assert.throws(()=>f.service.displayed('A',local.id,local.revision))
+  f.registry.get('A').binding='binding-A'
+  const waiting=f.service.decision('A',local.id,true)
+  assert.equal(waiting.viewRef,a.viewRef);assert.equal(waiting.display,'unconfirmed')
+  f.service.displayed('A',local.id,local.revision)
+  assert.deepEqual(f.service.decision('A',local.id,true),{...waiting,display:'visible'})
+  const retry=await f.service.preview('A',[scope('A','local')],{minutes:5,uses:2,shared:false,reason:'synthetic'},guard,'turn1')
+  assert.deepEqual(retry,{...waiting,display:'visible',covered:[]})
+  f.mono+=10*60_000
+  assert.throws(()=>f.service.displayed('A',local.id,local.revision))
+  assert.equal(f.service.decision('A',local.id,true).status,'expired')
+  assert.equal(f.runs,0)
+})
+
 test('recent follows proposal targets and execution scope, including a task delivered to the current session',async t=>{
   const f=fixture(t)
   const own=await f.propose([scope('A','own')])
