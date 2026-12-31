@@ -1,3 +1,3 @@
 - insert:
     - id: dsh-grant-center
-      name: '@local/dsh-grant-center'
+      name: '@cui-2017/dsh-grant-center'

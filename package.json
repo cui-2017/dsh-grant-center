@@ -1,10 +1,13 @@
 {
-  "name": "@local/dsh-grant-center",
+  "name": "@cui-2017/dsh-grant-center",
   "version": "0.1.4",
-  "private": true,
   "type": "module",
   "description": "Task-scoped, revocable grants for DeepSeek Harness Desktop",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/cui-2017/dsh-grant-center"
+  },
   "engines": { "node": ">=24", "dsh": "0.4.0-rc.2" },
   "exports": {
     ".": "./index.mjs",

@@ -1,5 +1,5 @@
 window.__ModuleLoader__.load({
-  id: '@local/dsh-grant-center',
+  id: '@cui-2017/dsh-grant-center',
   factory(require) {
     const React = require('react');
     const { createElement: h, useEffect, useId, useRef, useState, useSyncExternalStore } = React;

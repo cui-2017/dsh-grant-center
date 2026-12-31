@@ -20,7 +20,7 @@ const { bounded, reviewText, isAbsoluteFile, acceptPayload, approvalDraft, match
 
 test('the lazy factory targets only the two additive conversation slots', () => {
   assert.match(source, /window\.__ModuleLoader__\.load\(/);
-  assert.match(source, /id: '@local\/dsh-grant-center'/);
+  assert.match(source, /id: '@cui-2017\/dsh-grant-center'/);
   assert.deepEqual([...source.matchAll(/require\('([^']+)'\)/g)].map(match => match[1]), ['react']);
   assert.match(source, /conversation\.session\.header\.utilities/);
   assert.match(source, /conversation\.input\.dock/);
