@@ -12,6 +12,8 @@ Give your assistant temporary access to specific operations. Review several exac
 
 This release supports **DSH Desktop `0.4.0-rc.2` on Windows** as its host. Use the desktop client shipped with that host or the full DSH web interface connected to the same host, signed in as the owner with permission to respond. Desktop provides the Node 24 runtime, Zod, and the scheduling module. Installation and everyday use require no separate Node, Python, or npm dependencies.
 
+The plugin is published on npm as `@cui-2017/dsh-grant-center`. In DSH Desktop, open **Plugins → Add plugin** and enter `@cui-2017/dsh-grant-center` (or pin the version with `@cui-2017/dsh-grant-center@0.1.4`). From the command line, run `dsh plugin add @cui-2017/dsh-grant-center`. To install offline or verify the archive, use the GitHub Release assets below:
+
 1. Download `dsh-grant-center-0.1.4.tgz` and `SHA256SUMS.txt` from the assets on [GitHub Release v0.1.4](https://github.com/cui-2017/dsh-grant-center/releases/tag/v0.1.4). Keep both files in the same directory. Use a new directory if a file with that name already exists. Keep the archive intact.
 2. Open PowerShell in the download directory. Paste and run the entire block below. Proceed when it prints `SHA-256 check passed`. Get the separately published checksum file from the same trusted release page.
 
@@ -31,7 +33,7 @@ This release supports **DSH Desktop `0.4.0-rc.2` on Windows** as its host. Use t
    }
    ```
 
-3. In DSH Desktop, open **Plugins** in the sidebar and click **Add plugin**. Paste the full local `.tgz` path printed above into the field and install. Select **Enable now** after installation, then check that version `0.1.4` is running. Keep the verified local archive.
+3. In DSH Desktop, open **Plugins** in the sidebar and click **Add plugin**. Paste the full local `.tgz` path printed above into the field and install. Select **Enable now** after installation, then check that package `@cui-2017/dsh-grant-center` at version `0.1.4` is running. Keep the verified local archive.
 4. Open an ordinary main conversation running on the local host and choose the workspace write permission preset. It pairs `workspace-write` sandbox mode with the `ask` approval policy by default. Click **Grant center** or **0 active grants** in the conversation header. Check that **This session** loads and that the panel shows **Client 0.1.4**. The extension starts with no grants. Native DSH approvals run independently.
 
 ## Try it with two files
